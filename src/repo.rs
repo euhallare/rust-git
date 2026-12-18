@@ -213,7 +213,7 @@ impl Repository {
 
 /// Accepts only `refs/<non-empty components>` with no `.` or `..` parts, so a
 /// crafted `HEAD` can't make us read or write outside `.git`.
-fn validate_ref_name(name: &str) -> Result<()> {
+pub(crate) fn validate_ref_name(name: &str) -> Result<()> {
     let valid = name.starts_with("refs/")
         && !name.contains('\0')
         && name
@@ -232,6 +232,11 @@ fn validate_ref_name(name: &str) -> Result<()> {
 /// writers exclude each other, then is renamed over the ref. Readers see the
 /// old value or the new one, never a partial file.
 fn write_ref_file(path: &Path, id: &ObjectId) -> Result<()> {
+    write_locked(path, format!("{id}\n").as_bytes())
+}
+
+/// Atomically replaces the file at `path` with `contents` (lock file + rename).
+pub(crate) fn write_locked(path: &Path, contents: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(Error::at(parent))?;
     }
@@ -244,9 +249,7 @@ fn write_ref_file(path: &Path, id: &ObjectId) -> Result<()> {
         .create_new(true)
         .open(&lock)
         .map_err(Error::at(&lock))?;
-    let written = file
-        .write_all(format!("{id}\n").as_bytes())
-        .map_err(Error::at(&lock));
+    let written = file.write_all(contents).map_err(Error::at(&lock));
     drop(file);
 
     let result = written.and_then(|()| fs::rename(&lock, path).map_err(Error::at(path)));
