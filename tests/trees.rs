@@ -13,6 +13,15 @@ const EMPTY_TREE_ID: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const FLAG_SETS: [&[&str]; 4] = [&[], &["-r"], &["--name-only"], &["-r", "--name-only"]];
 
 fn mini_git(args: &[&str], cwd: &Path) -> Output {
+    // `write-tree` reads the index now, so stage the working directory first.
+    // This keeps these Milestone 3 tests meaningful without rewriting each one.
+    if args.first() == Some(&"write-tree") {
+        run_mini_git(&["add", "."], cwd);
+    }
+    run_mini_git(args, cwd)
+}
+
+fn run_mini_git(args: &[&str], cwd: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_mini-git"))
         .args(args)
         .current_dir(cwd)
