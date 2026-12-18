@@ -44,7 +44,7 @@ pub enum Command {
         object: ObjectId,
     },
 
-    /// Snapshot the working directory as tree objects and print the root tree id
+    /// Write the index as tree objects and print the root tree id
     WriteTree,
 
     /// List the entries of a tree object
@@ -61,7 +61,7 @@ pub enum Command {
         tree: ObjectId,
     },
 
-    /// Record a snapshot of the working directory as a new commit
+    /// Record the staged snapshot (the index) as a new commit
     Commit {
         /// Commit message; repeat -m to add paragraphs
         #[arg(short = 'm', long = "message", required = true)]
@@ -70,4 +70,21 @@ pub enum Command {
 
     /// Show commit history, newest first, starting at HEAD
     Log,
+
+    /// Stage files, directories or deletions for the next commit
+    Add {
+        /// Paths to stage; `.` stages the current directory
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
+
+    /// Switch branches or check out a commit, updating the working tree
+    Checkout {
+        /// Create a new branch at HEAD and switch to it
+        #[arg(short = 'b')]
+        new_branch: bool,
+
+        /// Branch name, or a full 40-character commit id
+        target: String,
+    },
 }
