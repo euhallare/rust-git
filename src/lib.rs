@@ -1,7 +1,12 @@
 //! `mini-git`: a small, Git-compatible version control system.
 
 pub mod cli;
+pub mod commit;
+pub mod config;
+pub mod date;
 pub mod error;
+pub mod history;
+pub mod identity;
 pub mod object;
 pub mod repo;
 pub mod tree;
@@ -14,8 +19,12 @@ use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
 use cli::{Cli, Command};
+use commit::Commit;
+use config::Config;
+use history::History;
+use identity::Role;
 use object::{ObjectId, ObjectKind};
-use repo::{InitOutcome, Repository};
+use repo::{Head, InitOutcome, Repository};
 use tree::{EntryMode, TreeEntry};
 
 /// Executes a parsed command line.
@@ -44,6 +53,8 @@ pub fn run(cli: Cli) -> Result<()> {
                 name_only,
             },
         ),
+        Command::Commit { messages } => run_commit(&messages),
+        Command::Log => run_log(),
     }
 }
 
@@ -67,14 +78,14 @@ fn hash_object(write: bool, file: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `cat-file -p <id>`: blobs print raw bytes, trees print like `ls-tree`.
+/// `cat-file -p <id>`: blobs and commits print raw bytes, trees print like `ls-tree`.
 fn cat_file(id: &ObjectId) -> Result<()> {
     let repo = Repository::discover(Path::new("."))?;
     let obj = repo.read_object(id)?;
     let mut out = io::stdout().lock();
     match obj.kind {
-        ObjectKind::Blob => {
-            // Raw bytes, no added newline: blobs aren't necessarily UTF-8 text.
+        ObjectKind::Blob | ObjectKind::Commit => {
+            // Raw bytes, no added newline: the content is printed exactly as stored.
             out.write_all(&obj.content).map_err(stdout_err)?;
             out.flush().map_err(stdout_err)
         }
@@ -154,4 +165,95 @@ fn write_entry<W: Write>(
     }
     out.write_all(path)?;
     out.write_all(b"\n")
+}
+
+/// `commit -m <msg>...`: snapshot the working tree, write a commit, advance HEAD.
+fn run_commit(messages: &[String]) -> Result<()> {
+    let repo = Repository::discover(Path::new("."))?;
+
+    // Validate everything cheap *before* writing any objects.
+    let message = commit::clean_message(&messages.join("\n\n")).ok_or(Error::EmptyMessage)?;
+    let config = Config::load(repo.git_dir())?;
+    let author = identity::resolve(Role::Author, &config)?;
+    let committer = identity::resolve(Role::Committer, &config)?;
+
+    let head = repo.head()?;
+    let parent = repo.head_commit()?;
+    let tree = worktree::write_tree(&repo)?;
+
+    let previous_tree = match &parent {
+        Some(id) => repo.read_commit(id)?.tree,
+        None => object::hash_object(ObjectKind::Tree, &[]),
+    };
+    if tree == previous_tree {
+        return Err(Error::NothingToCommit);
+    }
+
+    let new_commit = Commit {
+        tree,
+        parents: parent.into_iter().collect(),
+        author,
+        committer,
+        message,
+    };
+    let id = repo.write_object(ObjectKind::Commit, &new_commit.encode())?;
+    repo.update_head(&id)?;
+
+    let location = match &head {
+        Head::Branch(name) => name.strip_prefix("refs/heads/").unwrap_or(name.as_str()),
+        Head::Detached(_) => "detached HEAD",
+    };
+    let root_marker = if new_commit.parents.is_empty() {
+        " (root-commit)"
+    } else {
+        ""
+    };
+    let subject = new_commit.message.lines().next().unwrap_or("");
+    println!("[{location}{root_marker} {}] {subject}", id.short());
+    Ok(())
+}
+
+/// `log`: print history from HEAD in `git log`'s default format.
+fn run_log() -> Result<()> {
+    let repo = Repository::discover(Path::new("."))?;
+    let start = repo.head_commit()?.ok_or(Error::NoCommits)?;
+
+    let mut out = BufWriter::new(io::stdout().lock());
+    for (n, item) in History::new(&repo, start)?.enumerate() {
+        let (id, commit) = item?;
+        if n > 0 {
+            writeln!(out).map_err(stdout_err)?;
+        }
+        write_log_entry(&mut out, &id, &commit).map_err(stdout_err)?;
+    }
+    out.flush().map_err(stdout_err)
+}
+
+/// One `git log` entry. Message lines are indented four spaces, including
+/// blank lines inside the message (git does the same).
+fn write_log_entry<W: Write>(out: &mut W, id: &ObjectId, commit: &Commit) -> io::Result<()> {
+    writeln!(out, "commit {id}")?;
+    if commit.parents.len() > 1 {
+        let parents: Vec<String> = commit.parents.iter().map(ObjectId::short).collect();
+        writeln!(out, "Merge: {}", parents.join(" "))?;
+    }
+    writeln!(
+        out,
+        "Author: {} <{}>",
+        commit.author.name, commit.author.email
+    )?;
+    writeln!(
+        out,
+        "Date:   {}",
+        date::format_log_date(&commit.author.when)
+    )?;
+    writeln!(out)?;
+    for line in commit
+        .message
+        .lines()
+        .skip_while(|line| line.trim().is_empty())
+    {
+        writeln!(out, "    {line}")?;
+    }
+    Ok(())
 }
