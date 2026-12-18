@@ -1,5 +1,6 @@
 //! `mini-git`: a small, Git-compatible version control system.
 
+pub mod checkout;
 pub mod cli;
 pub mod commit;
 pub mod config;
@@ -7,6 +8,7 @@ pub mod date;
 pub mod error;
 pub mod history;
 pub mod identity;
+pub mod index;
 pub mod object;
 pub mod repo;
 pub mod tree;
@@ -16,13 +18,14 @@ pub use error::{Error, Result};
 
 use std::fs;
 use std::io::{self, BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use cli::{Cli, Command};
 use commit::Commit;
 use config::Config;
 use history::History;
 use identity::Role;
+use index::Index;
 use object::{ObjectId, ObjectKind};
 use repo::{Head, InitOutcome, Repository};
 use tree::{EntryMode, TreeEntry};
@@ -55,6 +58,8 @@ pub fn run(cli: Cli) -> Result<()> {
         ),
         Command::Commit { messages } => run_commit(&messages),
         Command::Log => run_log(),
+        Command::Add { paths } => add(&paths),
+        Command::Checkout { new_branch, target } => run_checkout(new_branch, &target),
     }
 }
 
@@ -99,10 +104,10 @@ fn cat_file(id: &ObjectId) -> Result<()> {
     }
 }
 
-/// `write-tree`: snapshot the working tree and print the root tree id.
+/// `write-tree`: write the index as tree objects and print the root tree id.
 fn write_tree() -> Result<()> {
     let repo = Repository::discover(Path::new("."))?;
-    let id = worktree::write_tree(&repo)?;
+    let id = Index::load(&repo)?.write_tree(&repo)?;
     println!("{id}");
     Ok(())
 }
@@ -167,7 +172,7 @@ fn write_entry<W: Write>(
     out.write_all(b"\n")
 }
 
-/// `commit -m <msg>...`: snapshot the working tree, write a commit, advance HEAD.
+/// `commit -m <msg>...`: commit the index, write a commit, advance HEAD.
 fn run_commit(messages: &[String]) -> Result<()> {
     let repo = Repository::discover(Path::new("."))?;
 
@@ -179,7 +184,7 @@ fn run_commit(messages: &[String]) -> Result<()> {
 
     let head = repo.head()?;
     let parent = repo.head_commit()?;
-    let tree = worktree::write_tree(&repo)?;
+    let tree = Index::load(&repo)?.write_tree(&repo)?;
 
     let previous_tree = match &parent {
         Some(id) => repo.read_commit(id)?.tree,
@@ -254,6 +259,46 @@ fn write_log_entry<W: Write>(out: &mut W, id: &ObjectId, commit: &Commit) -> io:
         .skip_while(|line| line.trim().is_empty())
     {
         writeln!(out, "    {line}")?;
+    }
+    Ok(())
+}
+
+/// `add <path>...`: stage files, whole directories, or deletions.
+///
+/// The index is saved only if every path succeeded, so a typo in one path
+/// can't leave a half-updated staging area.
+fn add(paths: &[PathBuf]) -> Result<()> {
+    let repo = Repository::discover(Path::new("."))?;
+    let cwd = std::env::current_dir().map_err(Error::at(Path::new(".")))?;
+    let mut index = Index::load(&repo)?;
+    for path in paths {
+        let rel = worktree::relative_path(&repo, &cwd, path)?;
+        worktree::stage_path(&repo, &mut index, &rel)?;
+    }
+    index.save(&repo)
+}
+
+/// `checkout [-b] <target>`: switch branches or detach HEAD at a commit.
+fn run_checkout(new_branch: bool, target: &str) -> Result<()> {
+    let repo = Repository::discover(Path::new("."))?;
+    if new_branch {
+        checkout::create_branch_and_switch(&repo, target)?;
+        println!("Switched to a new branch '{target}'");
+        return Ok(());
+    }
+
+    let (head, id) = checkout::resolve_target(&repo, target)?;
+    checkout::switch(&repo, &head, id)?;
+    match &head {
+        Head::Branch(name) => {
+            let short = name.strip_prefix("refs/heads/").unwrap_or(name.as_str());
+            println!("Switched to branch '{short}'");
+        }
+        Head::Detached(_) => {
+            let commit = repo.read_commit(&id)?;
+            let subject = commit.message.lines().next().unwrap_or("");
+            println!("HEAD is now at {} {subject}", id.short());
+        }
     }
     Ok(())
 }
