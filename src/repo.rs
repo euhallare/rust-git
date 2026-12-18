@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::object::{self, Object, ObjectId, ObjectKind};
+use crate::tree::{self, TreeEntry};
 
-const GIT_DIR_NAME: &str = ".git";
+/// Name of the repository directory inside a working tree.
+pub(crate) const GIT_DIR_NAME: &str = ".git";
 const DEFAULT_BRANCH: &str = "main";
 
 /// Directories every repository needs (relative to the git dir).
@@ -75,6 +77,11 @@ impl Repository {
         &self.git_dir
     }
 
+    /// The working tree: the directory that contains `.git`.
+    pub fn work_tree(&self) -> &Path {
+        self.git_dir.parent().unwrap_or(&self.git_dir)
+    }
+
     /// Stores an object as a loose file and returns its id.
     ///
     /// Idempotent: writing identical content twice is a no-op the second time.
@@ -117,6 +124,15 @@ impl Repository {
             Err(e) => return Err(Error::at(&path)(e)),
         };
         object::from_loose(*id, &compressed)
+    }
+
+    /// Reads an object and parses it as a tree.
+    pub fn read_tree(&self, id: &ObjectId) -> Result<Vec<TreeEntry>> {
+        let obj = self.read_object(id)?;
+        if obj.kind != ObjectKind::Tree {
+            return Err(Error::NotATree(*id));
+        }
+        tree::parse(&obj.content)
     }
 
     /// `.git/objects/ab/cdef...`: first two hex chars are the directory.
