@@ -37,6 +37,14 @@ pub enum Error {
     /// The object kind exists but we can't pretty-print it yet.
     #[error("pretty-printing {0} objects is not implemented yet")]
     UnsupportedKind(ObjectKind),
+
+    /// A tree object's body doesn't follow the tree format.
+    #[error("invalid tree object: {0}")]
+    InvalidTree(&'static str),
+
+    /// The id names an object that is not a tree.
+    #[error("object {0} is not a tree")]
+    NotATree(ObjectId),
 }
 
 impl Error {
