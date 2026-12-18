@@ -74,12 +74,48 @@ pub enum Error {
     EmptyMessage,
 
     /// The new tree is identical to the parent's tree.
-    #[error("nothing to commit: the working tree matches the current commit")]
+    #[error("nothing to commit: the index matches the current commit")]
     NothingToCommit,
 
     /// `log` was asked for on a branch with no commits.
     #[error("your current branch does not have any commits yet")]
     NoCommits,
+
+    /// The index file is malformed.
+    #[error("invalid index file: {0}")]
+    InvalidIndex(&'static str),
+
+    /// A path given to `add` lies outside the working tree (or inside `.git`).
+    #[error("path {0:?} is outside the repository or inside .git")]
+    PathOutsideRepository(PathBuf),
+
+    /// A path given to `add` doesn't exist and isn't tracked.
+    #[error("pathspec {0:?} did not match any files")]
+    PathspecNoMatch(PathBuf),
+
+    /// Switching would destroy uncommitted work.
+    #[error("local changes would be overwritten by checkout:\n\t{}", .0.join("\n\t"))]
+    CheckoutConflict(Vec<String>),
+
+    /// The checkout target is neither a branch nor a commit id.
+    #[error("unknown branch or commit: {0:?}")]
+    UnknownRevision(String),
+
+    /// The branch name breaks Git's naming rules.
+    #[error("invalid branch name: {0:?}")]
+    InvalidBranchName(String),
+
+    /// `checkout -b` named a branch that already exists.
+    #[error("a branch named {0:?} already exists")]
+    BranchExists(String),
+
+    /// A tree entry that should be a file points at a non-blob object.
+    #[error("object {0} is not a blob")]
+    NotABlob(ObjectId),
+
+    /// A feature that mini-git deliberately doesn't implement.
+    #[error("not supported: {0}")]
+    Unsupported(&'static str),
 }
 
 impl Error {
