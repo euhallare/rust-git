@@ -43,4 +43,21 @@ pub enum Command {
         /// Full 40-character object id
         object: ObjectId,
     },
+
+    /// Snapshot the working directory as tree objects and print the root tree id
+    WriteTree,
+
+    /// List the entries of a tree object
+    LsTree {
+        /// Recurse into subtrees, listing only files and symlinks
+        #[arg(short = 'r')]
+        recursive: bool,
+
+        /// Print only the paths
+        #[arg(long = "name-only")]
+        name_only: bool,
+
+        /// Full 40-character tree id
+        tree: ObjectId,
+    },
 }
