@@ -1,9 +1,10 @@
-//! The on-disk repository: creating, locating, and reading/writing objects.
+//! The on-disk repository: objects, references and HEAD.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use crate::commit::Commit;
 use crate::error::{Error, Result};
 use crate::object::{self, Object, ObjectId, ObjectKind};
 use crate::tree::{self, TreeEntry};
@@ -23,6 +24,15 @@ const CONFIG: &str = "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n
 pub enum InitOutcome {
     Created,
     Reinitialized,
+}
+
+/// What `HEAD` points at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Head {
+    /// Attached to a branch; holds the full ref name, e.g. `refs/heads/main`.
+    Branch(String),
+    /// Detached: `HEAD` holds a commit id directly.
+    Detached(ObjectId),
 }
 
 /// A handle to a repository's git directory.
@@ -135,12 +145,115 @@ impl Repository {
         tree::parse(&obj.content)
     }
 
+    /// Reads an object and parses it as a commit.
+    pub fn read_commit(&self, id: &ObjectId) -> Result<Commit> {
+        let obj = self.read_object(id)?;
+        if obj.kind != ObjectKind::Commit {
+            return Err(Error::NotACommit(*id));
+        }
+        Commit::parse(&obj.content)
+    }
+
+    /// Reads `HEAD`: either `ref: <name>` or a bare commit id.
+    pub fn head(&self) -> Result<Head> {
+        let path = self.git_dir.join("HEAD");
+        let text = fs::read_to_string(&path).map_err(Error::at(&path))?;
+        let text = text.trim();
+        if let Some(name) = text.strip_prefix("ref:") {
+            let name = name.trim();
+            validate_ref_name(name)?;
+            return Ok(Head::Branch(name.to_owned()));
+        }
+        text.parse().map(Head::Detached)
+    }
+
+    /// The commit `HEAD` resolves to, or `None` on an unborn branch.
+    pub fn head_commit(&self) -> Result<Option<ObjectId>> {
+        match self.head()? {
+            Head::Branch(name) => self.resolve_ref(&name),
+            Head::Detached(id) => Ok(Some(id)),
+        }
+    }
+
+    /// Reads a loose ref such as `refs/heads/main`; `None` if it doesn't exist.
+    ///
+    /// Packed refs (`packed-refs`) and symbolic refs are not supported yet.
+    pub fn resolve_ref(&self, name: &str) -> Result<Option<ObjectId>> {
+        validate_ref_name(name)?;
+        let path = self.git_dir.join(name);
+        match fs::read_to_string(&path) {
+            Ok(text) => text.trim().parse().map(Some),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(Error::at(&path)(e)),
+        }
+    }
+
+    /// Points a ref (e.g. `refs/heads/main`) at `id`, creating it if needed.
+    pub fn update_ref(&self, name: &str, id: &ObjectId) -> Result<()> {
+        validate_ref_name(name)?;
+        write_ref_file(&self.git_dir.join(name), id)
+    }
+
+    /// Moves whatever `HEAD` points at: the current branch, or `HEAD` itself
+    /// when detached.
+    pub fn update_head(&self, id: &ObjectId) -> Result<()> {
+        match self.head()? {
+            Head::Branch(name) => self.update_ref(&name, id),
+            Head::Detached(_) => write_ref_file(&self.git_dir.join("HEAD"), id),
+        }
+    }
+
     /// `.git/objects/ab/cdef...`: first two hex chars are the directory.
     fn loose_path(&self, id: &ObjectId) -> PathBuf {
         let hex = id.to_hex();
         let (dir, file) = hex.split_at(2);
         self.git_dir.join("objects").join(dir).join(file)
     }
+}
+
+/// Accepts only `refs/<non-empty components>` with no `.` or `..` parts, so a
+/// crafted `HEAD` can't make us read or write outside `.git`.
+fn validate_ref_name(name: &str) -> Result<()> {
+    let valid = name.starts_with("refs/")
+        && !name.contains('\0')
+        && name
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..");
+    if valid {
+        Ok(())
+    } else {
+        Err(Error::InvalidRef(name.to_owned()))
+    }
+}
+
+/// Writes `<id>\n` to a ref file using Git's lock-file protocol.
+///
+/// The content goes to `<path>.lock`, created with `create_new` so concurrent
+/// writers exclude each other, then is renamed over the ref. Readers see the
+/// old value or the new one, never a partial file.
+fn write_ref_file(path: &Path, id: &ObjectId) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(Error::at(parent))?;
+    }
+    let mut lock_name = path.as_os_str().to_owned();
+    lock_name.push(".lock");
+    let lock = PathBuf::from(lock_name);
+
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&lock)
+        .map_err(Error::at(&lock))?;
+    let written = file
+        .write_all(format!("{id}\n").as_bytes())
+        .map_err(Error::at(&lock));
+    drop(file);
+
+    let result = written.and_then(|()| fs::rename(&lock, path).map_err(Error::at(path)));
+    if result.is_err() {
+        let _ = fs::remove_file(&lock); // best-effort cleanup
+    }
+    result
 }
 
 fn make_read_only(path: &Path) -> Result<()> {
