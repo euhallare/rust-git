@@ -42,7 +42,7 @@ pub fn resolve(role: Role, config: &Config) -> Result<Signature> {
     };
 
     let when = match env_non_empty(&format!("{prefix}_DATE")) {
-        Some(raw) => Timestamp::parse(&raw).ok_or_else(|| Error::InvalidDate(raw))?,
+        Some(raw) => Timestamp::parse(&raw).ok_or(Error::InvalidDate(raw))?,
         None => Timestamp::now()?,
     };
 
