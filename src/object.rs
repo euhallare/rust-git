@@ -37,6 +37,13 @@ impl ObjectId {
     pub fn to_hex(&self) -> String {
         hex::encode(self.0)
     }
+
+    /// The first 7 hex characters, as shown in `commit` summaries and `Merge:` lines.
+    pub fn short(&self) -> String {
+        let mut hex = self.to_hex();
+        hex.truncate(7);
+        hex
+    }
 }
 
 impl fmt::Display for ObjectId {
