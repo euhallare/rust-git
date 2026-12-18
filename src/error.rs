@@ -45,6 +45,41 @@ pub enum Error {
     /// The id names an object that is not a tree.
     #[error("object {0} is not a tree")]
     NotATree(ObjectId),
+
+    /// A commit object's body doesn't follow the commit format.
+    #[error("invalid commit object: {0}")]
+    InvalidCommit(&'static str),
+
+    /// The id names an object that is not a commit.
+    #[error("object {0} is not a commit")]
+    NotACommit(ObjectId),
+
+    /// A reference name or `HEAD` file is malformed or unsafe.
+    #[error("invalid reference: {0:?}")]
+    InvalidRef(String),
+
+    /// A date string isn't in the supported raw form.
+    #[error("invalid date {0:?}: expected \"<unix seconds> <+HHMM>\"")]
+    InvalidDate(String),
+
+    /// No author/committer name and email could be found.
+    #[error(
+        "identity unknown: set user.name and user.email in your git config, \
+         or the GIT_AUTHOR_*/GIT_COMMITTER_* environment variables"
+    )]
+    MissingIdentity,
+
+    /// The commit message is empty after cleanup.
+    #[error("aborting commit due to empty commit message")]
+    EmptyMessage,
+
+    /// The new tree is identical to the parent's tree.
+    #[error("nothing to commit: the working tree matches the current commit")]
+    NothingToCommit,
+
+    /// `log` was asked for on a branch with no commits.
+    #[error("your current branch does not have any commits yet")]
+    NoCommits,
 }
 
 impl Error {
