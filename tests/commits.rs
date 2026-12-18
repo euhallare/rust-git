@@ -31,6 +31,15 @@ fn with_identity<'a>(cmd: &'a mut Command, date: &str) -> &'a mut Command {
 }
 
 fn mini_git_at(args: &[&str], cwd: &Path, date: &str) -> Output {
+    // `commit` and `write-tree` read the index now, so stage everything first.
+    // This keeps the Milestone 3/4 tests meaningful without rewriting each one.
+    if matches!(args.first(), Some(&"commit" | &"write-tree")) {
+        run_mini_git_at(&["add", "."], cwd, date);
+    }
+    run_mini_git_at(args, cwd, date)
+}
+
+fn run_mini_git_at(args: &[&str], cwd: &Path, date: &str) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_mini-git"));
     cmd.args(args).current_dir(cwd);
     with_identity(&mut cmd, date).output().unwrap()
@@ -306,6 +315,7 @@ fn identity_falls_back_to_repo_config() {
     fs::write(&config, text).unwrap();
 
     put(repo.path(), "a.txt", b"one\n");
+    ok_stdout(&mini_git(&["add", "."], repo.path()));
     ok_stdout(&mini_git_without_identity(
         &["commit", "-m", "x"],
         repo.path(),
