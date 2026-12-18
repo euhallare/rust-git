@@ -60,4 +60,14 @@ pub enum Command {
         /// Full 40-character tree id
         tree: ObjectId,
     },
+
+    /// Record a snapshot of the working directory as a new commit
+    Commit {
+        /// Commit message; repeat -m to add paragraphs
+        #[arg(short = 'm', long = "message", required = true)]
+        messages: Vec<String>,
+    },
+
+    /// Show commit history, newest first, starting at HEAD
+    Log,
 }
