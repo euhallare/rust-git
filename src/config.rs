@@ -38,13 +38,31 @@ impl Config {
         Self { entries }
     }
 
-    /// Looks up a key such as `user.name` (section and key are case-insensitive).
+    /// Looks up a key such as `user.name`.
+    ///
+    /// The section and the key name are case-insensitive; a subsection (the
+    /// middle part of `remote.Origin.url`) is case-sensitive, like in Git.
     pub fn get(&self, key: &str) -> Option<&str> {
+        let key = normalize_key(key);
         self.entries
             .iter()
             .rev()
-            .find(|(k, _)| k == key)
+            .find(|(k, _)| *k == key)
             .map(|(_, v)| v.as_str())
+    }
+}
+
+/// Lowercases the first and last dot-separated parts of `key`, leaving any
+/// subsection in between untouched. This matches how `parse_into` stores keys.
+fn normalize_key(key: &str) -> String {
+    match (key.find('.'), key.rfind('.')) {
+        (Some(first), Some(last)) if first < last => format!(
+            "{}{}{}",
+            key[..first].to_lowercase(),
+            &key[first..=last],
+            key[last + 1..].to_lowercase()
+        ),
+        _ => key.to_lowercase(),
     }
 }
 
@@ -115,6 +133,15 @@ mod tests {
         assert_eq!(config.get("user.email"), Some("ada@x.y"));
         assert_eq!(config.get("remote.origin.url"), Some("u"));
         assert_eq!(config.get("user.missing"), None);
+    }
+
+    #[test]
+    fn lookups_ignore_case_except_in_subsections() {
+        let config =
+            Config::from_texts(&["[remote \"Origin\"]\n\tURL = u\n[User]\n\tName = Ada\n"]);
+        assert_eq!(config.get("User.NAME"), Some("Ada"));
+        assert_eq!(config.get("REMOTE.Origin.Url"), Some("u"));
+        assert_eq!(config.get("remote.origin.url"), None);
     }
 
     #[test]
