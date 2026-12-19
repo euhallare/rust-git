@@ -92,7 +92,16 @@ pub fn working_entry(abs: &Path) -> Result<Option<(EntryMode, ObjectId)>> {
             Ok(Some((mode, id)))
         }
         Ok(_) => Ok(Some((EntryMode::Tree, ObjectId::from_bytes([0; ID_LEN])))),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        // `NotADirectory` means a parent component is a file (`x/inner.txt`
+        // while `x` is a file), so nothing can exist at this path either.
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
         Err(e) => Err(Error::at(abs)(e)),
     }
 }
