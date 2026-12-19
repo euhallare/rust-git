@@ -443,3 +443,53 @@ fn checkout_works_on_a_repository_created_by_real_git() {
     );
     assert_status_clean(root);
 }
+
+#[test]
+fn checkout_swaps_a_file_and_a_directory_of_the_same_name() {
+    let repo = new_repo();
+    let root = repo.path();
+    put(root, "x", b"I am a file\n");
+    put(root, "keep.txt", b"keep\n");
+    let file_commit = commit_all(root, "x is a file", DATE);
+
+    fs::remove_file(root.join("x")).unwrap();
+    put(root, "x/inner.txt", b"I am inside a directory\n");
+    commit_all(root, "x is a directory", LATER);
+
+    // directory -> file
+    let out = mini_git(&["checkout", &file_commit], root);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(fs::read(root.join("x")).unwrap(), b"I am a file\n");
+    assert_status_clean(root);
+
+    // file -> directory
+    let back = mini_git(&["checkout", "main"], root);
+    assert!(back.status.success(), "{}", stderr(&back));
+    assert!(root.join("x").is_dir());
+    assert_eq!(
+        fs::read(root.join("x/inner.txt")).unwrap(),
+        b"I am inside a directory\n"
+    );
+    assert_eq!(fs::read(root.join("keep.txt")).unwrap(), b"keep\n");
+    assert_status_clean(root);
+    let fsck = git(&["fsck", "--strict"], root);
+    assert!(fsck.status.success(), "fsck failed: {}", stderr(&fsck));
+}
+
+#[test]
+fn checkout_keeps_untracked_files_next_to_restored_ones() {
+    let repo = new_repo();
+    let root = repo.path();
+    put(root, "d/tracked.txt", b"t\n");
+    let with_dir = commit_all(root, "with dir", DATE);
+    fs::remove_dir_all(root.join("d")).unwrap();
+    put(root, "other.txt", b"o\n");
+    commit_all(root, "without dir", LATER);
+
+    // Restoring d/tracked.txt must not disturb an untracked sibling.
+    put(root, "d/untracked.txt", b"mine\n");
+    let out = mini_git(&["checkout", &with_dir], root);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(fs::read(root.join("d/tracked.txt")).unwrap(), b"t\n");
+    assert_eq!(fs::read(root.join("d/untracked.txt")).unwrap(), b"mine\n");
+}
