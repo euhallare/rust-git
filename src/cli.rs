@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::{ArgGroup, Parser, Subcommand};
 
 use crate::object::ObjectId;
 
@@ -34,11 +34,20 @@ pub enum Command {
         file: PathBuf,
     },
 
-    /// Show the contents of an object
+    /// Show the contents, type or size of an object
+    #[command(group(ArgGroup::new("mode").required(true).args(["pretty", "show_type", "show_size"])))]
     CatFile {
         /// Pretty-print the object's content
-        #[arg(short = 'p', required = true)]
+        #[arg(short = 'p')]
         pretty: bool,
+
+        /// Print the object's type
+        #[arg(short = 't', id = "show_type")]
+        show_type: bool,
+
+        /// Print the object's size in bytes
+        #[arg(short = 's', id = "show_size")]
+        show_size: bool,
 
         /// Full 40-character object id
         object: ObjectId,
