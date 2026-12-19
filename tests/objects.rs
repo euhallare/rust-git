@@ -207,3 +207,48 @@ fn writing_outside_a_repository_fails() {
         stderr(&out)
     );
 }
+
+#[test]
+fn cat_file_type_and_size_match_git() {
+    let repo = new_repo();
+    fs::write(repo.path().join("t"), b"test content\n").unwrap();
+    let blob = stdout_trimmed(&mini_git(&["hash-object", "-w", "t"], repo.path()));
+
+    // A tree and a commit (made by real git) cover the other readable kinds.
+    let add = git(&["add", "t"], repo.path());
+    assert!(add.status.success(), "{}", stderr(&add));
+    let tree = stdout_trimmed(&git(&["write-tree"], repo.path()));
+    let commit = Command::new("git")
+        .args(["commit-tree", &tree, "-m", "x"])
+        .current_dir(repo.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "A")
+        .env("GIT_AUTHOR_EMAIL", "a@x.y")
+        .env("GIT_COMMITTER_NAME", "A")
+        .env("GIT_COMMITTER_EMAIL", "a@x.y")
+        .output()
+        .unwrap();
+    let commit = stdout_trimmed(&commit);
+
+    for id in [&blob, &tree, &commit] {
+        for flag in ["-t", "-s"] {
+            let ours = mini_git(&["cat-file", flag, id], repo.path());
+            let theirs = git(&["cat-file", flag, id], repo.path());
+            assert!(ours.status.success(), "{flag} {id}: {}", stderr(&ours));
+            assert_eq!(ours.stdout, theirs.stdout, "cat-file {flag} {id}");
+        }
+    }
+}
+
+#[test]
+fn cat_file_requires_exactly_one_mode() {
+    let repo = new_repo();
+    let id = "0".repeat(40);
+    assert!(!mini_git(&["cat-file", &id], repo.path()).status.success());
+    assert!(
+        !mini_git(&["cat-file", "-p", "-t", &id], repo.path())
+            .status
+            .success()
+    );
+}
