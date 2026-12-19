@@ -3,6 +3,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::commit::Commit;
 use crate::error::{Error, Result};
@@ -12,6 +13,9 @@ use crate::tree::{self, TreeEntry};
 /// Name of the repository directory inside a working tree.
 pub(crate) const GIT_DIR_NAME: &str = ".git";
 const DEFAULT_BRANCH: &str = "main";
+
+/// Distinguishes temp files written by different threads of one process.
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Directories every repository needs (relative to the git dir).
 const SKELETON_DIRS: [&str; 4] = ["objects/info", "objects/pack", "refs/heads", "refs/tags"];
@@ -106,12 +110,23 @@ impl Repository {
 
         let compressed = object::to_loose(kind, content).map_err(Error::at(&path))?;
 
-        let tmp = self
-            .git_dir
-            .join("objects")
-            .join(format!("tmp_obj_{}", std::process::id()));
-        fs::write(&tmp, &compressed).map_err(Error::at(&tmp))?;
-        make_read_only(&tmp)?; // git stores objects as 0444
+        // pid separates processes, the counter separates threads; `create_new`
+        // turns any remaining collision into an error instead of corruption.
+        let tmp = self.git_dir.join("objects").join(format!(
+            "tmp_obj_{}_{}",
+            std::process::id(),
+            TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let written = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .and_then(|mut file| file.write_all(&compressed))
+            .map_err(Error::at(&tmp));
+        if let Err(err) = written.and_then(|()| make_read_only(&tmp)) {
+            let _ = fs::remove_file(&tmp); // best-effort cleanup
+            return Err(err);
+        }
 
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(Error::at(parent))?;
