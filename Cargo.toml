@@ -2,6 +2,12 @@
 name = "mini-git"
 version = "0.1.0"
 edition = "2024"
+description = "A Git-compatible mini version control system written in Rust"
+license = "MIT"
+repository = "https://github.com/euhallare/rust-git"
+readme = "README.md"
+keywords = ["git", "version-control", "cli"]
+categories = ["command-line-utilities"]
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
