@@ -49,6 +49,10 @@ pub struct Stat {
 
 impl Stat {
     /// Captures the cached fields from a file's metadata.
+    ///
+    /// The `as u32` casts truncate on purpose: the index format stores 32-bit
+    /// fields, and Git truncates the same way (a stale cache entry only costs a
+    /// re-hash, never correctness).
     pub fn from_metadata(meta: &fs::Metadata) -> Self {
         Self {
             ctime_secs: meta.ctime() as u32,
