@@ -43,7 +43,21 @@ pub fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Command::HashObject { write, file } => hash_object(write, &file),
-        Command::CatFile { object, .. } => cat_file(&object),
+        Command::CatFile {
+            pretty,
+            show_type,
+            object,
+            ..
+        } => {
+            let mode = if show_type {
+                CatMode::Type
+            } else if pretty {
+                CatMode::Pretty
+            } else {
+                CatMode::Size
+            };
+            cat_file(mode, &object)
+        }
         Command::WriteTree => write_tree(),
         Command::LsTree {
             recursive,
@@ -83,11 +97,28 @@ fn hash_object(write: bool, file: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `cat-file -p <id>`: blobs and commits print raw bytes, trees print like `ls-tree`.
-fn cat_file(id: &ObjectId) -> Result<()> {
+/// What `cat-file` should print about an object.
+#[derive(Debug, Clone, Copy)]
+enum CatMode {
+    /// `-p`: the content.
+    Pretty,
+    /// `-t`: the kind (`blob`, `tree`, ...).
+    Type,
+    /// `-s`: the content length in bytes.
+    Size,
+}
+
+/// `cat-file (-p|-t|-s) <id>`. `-p` prints blobs and commits as raw bytes and
+/// trees like `ls-tree`; `-t` and `-s` work for every object kind.
+fn cat_file(mode: CatMode, id: &ObjectId) -> Result<()> {
     let repo = Repository::discover(Path::new("."))?;
     let obj = repo.read_object(id)?;
     let mut out = io::stdout().lock();
+    match mode {
+        CatMode::Type => return writeln!(out, "{}", obj.kind).map_err(stdout_err),
+        CatMode::Size => return writeln!(out, "{}", obj.content.len()).map_err(stdout_err),
+        CatMode::Pretty => {}
+    }
     match obj.kind {
         ObjectKind::Blob | ObjectKind::Commit => {
             // Raw bytes, no added newline: the content is printed exactly as stored.
