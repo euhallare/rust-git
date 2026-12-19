@@ -1,6 +1,6 @@
 # rust-git
 
-[![CI](https://github.com/euhallare/mini-git/actions/workflows/ci.yml/badge.svg)](https://github.com/euhallare/mini-git/actions/workflows/ci.yml)
+[![CI](https://github.com/euhallare/rust-git/actions/workflows/ci.yml/badge.svg)](https://github.com/euhallare/rust-git/actions/workflows/ci.yml)
 
 A small Git implementation in Rust that reads and writes **real Git repositories**. Objects, trees, commits, refs and the index file are byte-compatible with the `git` CLI, and the test suite proves it by running both tools on the same input and comparing results.
 
@@ -12,7 +12,7 @@ Built as a learning project: no Git libraries, only `sha1`, `flate2` and `hex` f
 |---|---|
 | `init [path]` | Create `.git/` (objects, refs, HEAD, config) |
 | `hash-object [-w] <file>` | Hash a file as a blob, optionally storing it |
-| `cat-file -p <id>` | Print a blob, tree or commit |
+| `cat-file (-p\|-t\|-s) <id>` | Print an object's content, type or size |
 | `add <path>...` | Stage files, directories or deletions (writes the v2 index) |
 | `write-tree` | Write the index as nested tree objects |
 | `ls-tree [-r] [--name-only] <id>` | List a tree |
