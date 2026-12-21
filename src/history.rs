@@ -1,7 +1,8 @@
 //! Walking commit history from a starting commit.
 
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::hash_map::Entry;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use crate::commit::Commit;
 use crate::error::Result;
@@ -86,4 +87,61 @@ impl Iterator for History<'_> {
         }
         Some(Ok((id, commit)))
     }
+}
+
+/// Every commit reachable from `start` (including `start`), with each
+/// commit's parents cached in `parents` so repeated walks read each only once.
+fn ancestors(
+    repo: &Repository,
+    start: ObjectId,
+    parents: &mut HashMap<ObjectId, Vec<ObjectId>>,
+) -> Result<HashSet<ObjectId>> {
+    let mut seen = HashSet::new();
+    let mut stack = vec![start];
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        if let Entry::Vacant(slot) = parents.entry(id) {
+            slot.insert(repo.read_commit(&id)?.parents);
+        }
+        stack.extend(parents[&id].iter().copied());
+    }
+    Ok(seen)
+}
+
+/// Is `ancestor` reachable from `descendant` (or equal to it)?
+pub fn is_ancestor(repo: &Repository, ancestor: &ObjectId, descendant: &ObjectId) -> Result<bool> {
+    let mut parents = HashMap::new();
+    Ok(ancestors(repo, *descendant, &mut parents)?.contains(ancestor))
+}
+
+/// The best common ancestors of `a` and `b`: commits reachable from both that
+/// are not themselves ancestors of another common commit. Usually one; a
+/// "criss-cross" history can have several. Sorted newest first (ties by id).
+pub fn merge_bases(repo: &Repository, a: &ObjectId, b: &ObjectId) -> Result<Vec<ObjectId>> {
+    let mut parents = HashMap::new();
+    let from_a = ancestors(repo, *a, &mut parents)?;
+    let from_b = ancestors(repo, *b, &mut parents)?;
+    let common: HashSet<ObjectId> = from_a.intersection(&from_b).copied().collect();
+
+    // A common commit reachable from another common commit is not "best".
+    // One shared `reached` set keeps this linear: each commit is expanded once.
+    let mut reached: HashSet<ObjectId> = HashSet::new();
+    let mut stack: Vec<ObjectId> = Vec::new();
+    for id in &common {
+        stack.extend(parents[id].iter().copied());
+    }
+    while let Some(id) = stack.pop() {
+        if reached.insert(id) {
+            stack.extend(parents[&id].iter().copied());
+        }
+    }
+
+    let mut bases: Vec<(i64, ObjectId)> = Vec::new();
+    for id in common.difference(&reached) {
+        bases.push((repo.read_commit(id)?.committer.when.seconds, *id));
+    }
+    bases.sort_by(|x, y| y.0.cmp(&x.0).then(x.1.cmp(&y.1)));
+    Ok(bases.into_iter().map(|(_, id)| id).collect())
 }
