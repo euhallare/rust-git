@@ -111,6 +111,23 @@ impl Index {
         self.entries.is_empty()
     }
 
+    /// Every entry in path order.
+    pub fn iter(&self) -> impl Iterator<Item = (&[u8], &IndexEntry)> {
+        self.entries
+            .iter()
+            .map(|(path, entry)| (path.as_slice(), entry))
+    }
+
+    /// Whether any entry lives below the directory `dir`.
+    pub fn contains_dir(&self, dir: &[u8]) -> bool {
+        let mut prefix = dir.to_vec();
+        prefix.push(b'/');
+        self.entries
+            .range(prefix.clone()..)
+            .next()
+            .is_some_and(|(key, _)| key.starts_with(&prefix))
+    }
+
     /// The entry for an exact path.
     pub fn get(&self, path: &[u8]) -> Option<&IndexEntry> {
         self.entries.get(path)

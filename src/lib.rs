@@ -8,9 +8,11 @@ pub mod date;
 pub mod error;
 pub mod history;
 pub mod identity;
+pub mod ignore;
 pub mod index;
 pub mod object;
 pub mod repo;
+pub mod status;
 pub mod tree;
 pub mod worktree;
 
@@ -73,6 +75,7 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Commit { messages } => run_commit(&messages),
         Command::Log => run_log(),
         Command::Add { paths } => add(&paths),
+        Command::Status { .. } => run_status(),
         Command::Checkout { new_branch, target } => run_checkout(new_branch, &target),
     }
 }
@@ -307,6 +310,15 @@ fn add(paths: &[PathBuf]) -> Result<()> {
         worktree::stage_path(&repo, &mut index, &rel)?;
     }
     index.save(&repo)
+}
+
+/// `status`: staged, unstaged and untracked changes in the short format.
+fn run_status() -> Result<()> {
+    let repo = Repository::discover(Path::new("."))?;
+    let status = status::compute(&repo)?;
+    let mut out = BufWriter::new(io::stdout().lock());
+    status.write_short(&mut out).map_err(stdout_err)?;
+    out.flush().map_err(stdout_err)
 }
 
 /// `checkout [-b] <target>`: switch branches or detach HEAD at a commit.

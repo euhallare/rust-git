@@ -87,6 +87,17 @@ pub enum Command {
         paths: Vec<PathBuf>,
     },
 
+    /// Show staged, unstaged and untracked changes (short format)
+    Status {
+        /// Short format (the default; accepted for compatibility with git)
+        #[arg(short = 's', long = "short")]
+        short: bool,
+
+        /// Stable machine-readable output (identical to the short format)
+        #[arg(long)]
+        porcelain: bool,
+    },
+
     /// Switch branches or check out a commit, updating the working tree
     Checkout {
         /// Create a new branch at HEAD and switch to it

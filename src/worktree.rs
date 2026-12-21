@@ -1,5 +1,6 @@
 //! Staging: reading files from the working directory into the index.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
@@ -7,6 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
 use crate::error::{Error, Result};
+use crate::ignore::Ignore;
 use crate::index::{Index, IndexEntry, Stat};
 use crate::object::{self, ID_LEN, ObjectId, ObjectKind};
 use crate::repo::{GIT_DIR_NAME, Repository};
@@ -45,8 +47,10 @@ pub fn relative_path(repo: &Repository, cwd: &Path, arg: &Path) -> Result<PathBu
 /// Stages one path (relative to the working tree root) into `index`.
 ///
 /// - a file or symlink is hashed and staged;
-/// - a directory is staged recursively, and tracked files that vanished from
-///   it are dropped (like `git add -A <dir>`);
+/// - a directory is staged recursively, skipping untracked paths that match
+///   `.gitignore` rules, and tracked files that vanished from it are dropped
+///   (like `git add -A <dir>`);
+/// - a file named explicitly is staged even if ignored (like `git add -f`);
 /// - a path that no longer exists stages its deletion, if it was tracked.
 ///
 /// An empty `rel` means the whole working tree.
@@ -60,8 +64,12 @@ pub fn stage_path(repo: &Repository, index: &mut Index, rel: &Path) -> Result<()
 
     match fs::symlink_metadata(&abs) {
         Ok(meta) if meta.is_dir() => {
+            // Tracked files stay tracked even if a pattern matches them, so
+            // remember what was in the index before the directory is cleared.
+            let previous = index.clone();
+            let mut ignore = ignore_for_ancestors(repo, rel_bytes)?;
             index.remove_dir(rel_bytes);
-            stage_dir(repo, index, &abs, rel_bytes)
+            stage_dir(repo, index, &mut ignore, &previous, &abs, rel_bytes, false)
         }
         Ok(meta) if meta.is_file() || meta.file_type().is_symlink() => {
             stage_file(repo, index, &abs, rel_bytes.to_vec(), &meta)
@@ -106,7 +114,57 @@ pub fn working_entry(abs: &Path) -> Result<Option<(EntryMode, ObjectId)>> {
     }
 }
 
-fn stage_dir(repo: &Repository, index: &mut Index, abs: &Path, rel: &[u8]) -> Result<()> {
+/// An ignore stack holding the `.gitignore` files of every directory *above*
+/// `rel` (and `.git/info/exclude`); `stage_dir` pushes `rel`'s own.
+fn ignore_for_ancestors(repo: &Repository, rel: &[u8]) -> Result<Ignore> {
+    let mut ignore = Ignore::new(repo)?;
+    let parts: Vec<&[u8]> = rel
+        .split(|&b| b == b'/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return Ok(ignore); // the walk starts at the root and loads its file itself
+    }
+    let mut dir = Vec::new();
+    ignore.push_dir(repo.work_tree(), b"")?;
+    for part in &parts[..parts.len() - 1] {
+        dir = join_rel(&dir, part);
+        ignore.push_dir(&repo.work_tree().join(OsStr::from_bytes(&dir)), &dir)?;
+    }
+    Ok(ignore)
+}
+
+/// Stages a directory recursively.
+///
+/// `inside_ignored` is true below an ignored directory that still holds tracked
+/// files: there only already-tracked files are refreshed, because Git hides
+/// everything under an ignored directory.
+fn stage_dir(
+    repo: &Repository,
+    index: &mut Index,
+    ignore: &mut Ignore,
+    previous: &Index,
+    abs: &Path,
+    rel: &[u8],
+    inside_ignored: bool,
+) -> Result<()> {
+    let pushed = ignore.push_dir(abs, rel)?;
+    let result = stage_entries(repo, index, ignore, previous, abs, rel, inside_ignored);
+    if pushed {
+        ignore.pop();
+    }
+    result
+}
+
+fn stage_entries(
+    repo: &Repository,
+    index: &mut Index,
+    ignore: &mut Ignore,
+    previous: &Index,
+    abs: &Path,
+    rel: &[u8],
+    inside_ignored: bool,
+) -> Result<()> {
     for item in fs::read_dir(abs).map_err(Error::at(abs))? {
         let item = item.map_err(Error::at(abs))?;
         let name = item.file_name();
@@ -119,8 +177,16 @@ fn stage_dir(repo: &Repository, index: &mut Index, abs: &Path, rel: &[u8]) -> Re
         let child_rel = join_rel(rel, name.as_bytes());
 
         if file_type.is_dir() {
-            stage_dir(repo, index, &path, &child_rel)?;
+            let ignored = inside_ignored || ignore.is_ignored(&child_rel, true);
+            if ignored && !previous.contains_dir(&child_rel) {
+                continue;
+            }
+            stage_dir(repo, index, ignore, previous, &path, &child_rel, ignored)?;
         } else if file_type.is_file() || file_type.is_symlink() {
+            let ignored = inside_ignored || ignore.is_ignored(&child_rel, false);
+            if ignored && previous.get(&child_rel).is_none() {
+                continue;
+            }
             let meta = fs::symlink_metadata(&path).map_err(Error::at(&path))?;
             stage_file(repo, index, &path, child_rel, &meta)?;
         }
@@ -164,7 +230,7 @@ fn read_working_file(abs: &Path, meta: &fs::Metadata) -> Result<(EntryMode, Vec<
     }
 }
 
-fn join_rel(prefix: &[u8], name: &[u8]) -> Vec<u8> {
+pub(crate) fn join_rel(prefix: &[u8], name: &[u8]) -> Vec<u8> {
     let mut path = prefix.to_vec();
     if !path.is_empty() {
         path.push(b'/');
