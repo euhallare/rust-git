@@ -114,6 +114,26 @@ pub fn working_entry(abs: &Path) -> Result<Option<(EntryMode, ObjectId)>> {
     }
 }
 
+/// The mode and content of a file or symlink on disk. `None` when nothing
+/// readable is there (missing, a directory, or a special file).
+pub(crate) fn working_file(abs: &Path) -> Result<Option<(EntryMode, Vec<u8>)>> {
+    match fs::symlink_metadata(abs) {
+        Ok(meta) if meta.is_file() || meta.file_type().is_symlink() => {
+            read_working_file(abs, &meta).map(Some)
+        }
+        Ok(_) => Ok(None),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(Error::at(abs)(e)),
+    }
+}
+
 /// An ignore stack holding the `.gitignore` files of every directory *above*
 /// `rel` (and `.git/info/exclude`); `stage_dir` pushes `rel`'s own.
 fn ignore_for_ancestors(repo: &Repository, rel: &[u8]) -> Result<Ignore> {

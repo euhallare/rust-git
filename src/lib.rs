@@ -5,12 +5,14 @@ pub mod cli;
 pub mod commit;
 pub mod config;
 pub mod date;
+pub mod diff;
 pub mod error;
 pub mod history;
 pub mod identity;
 pub mod ignore;
 pub mod index;
 pub mod object;
+pub mod patch;
 pub mod repo;
 pub mod status;
 pub mod tree;
@@ -20,6 +22,7 @@ pub use error::{Error, Result};
 
 use std::fs;
 use std::io::{self, BufWriter, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use cli::{Cli, Command};
@@ -76,6 +79,11 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Log => run_log(),
         Command::Add { paths } => add(&paths),
         Command::Status { .. } => run_status(),
+        Command::Diff {
+            cached,
+            context,
+            paths,
+        } => run_diff(cached, context, &paths),
         Command::Checkout { new_branch, target } => run_checkout(new_branch, &target),
     }
 }
@@ -318,6 +326,27 @@ fn run_status() -> Result<()> {
     let status = status::compute(&repo)?;
     let mut out = BufWriter::new(io::stdout().lock());
     status.write_short(&mut out).map_err(stdout_err)?;
+    out.flush().map_err(stdout_err)
+}
+
+/// `diff [--cached] [-U<n>] [<path>...]`: unified diff of what changed.
+fn run_diff(cached: bool, context: usize, paths: &[PathBuf]) -> Result<()> {
+    let repo = Repository::discover(Path::new("."))?;
+    let cwd = std::env::current_dir().map_err(Error::at(Path::new(".")))?;
+    let filters = paths
+        .iter()
+        .map(|path| {
+            Ok(worktree::relative_path(&repo, &cwd, path)?
+                .as_os_str()
+                .as_bytes()
+                .to_vec())
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    let mut out = BufWriter::new(io::stdout().lock());
+    for pair in patch::collect(&repo, cached, &filters)? {
+        patch::write_pair(&mut out, &pair, context).map_err(stdout_err)?;
+    }
     out.flush().map_err(stdout_err)
 }
 

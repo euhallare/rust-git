@@ -238,10 +238,16 @@ fn is_printable(b: u8) -> bool {
 /// with a space, quote, backslash, control character or non-ASCII byte is
 /// wrapped in double quotes, with those bytes written as C-style escapes.
 fn quote_path(path: &[u8]) -> Vec<u8> {
+    quote_path_with(path, true)
+}
+
+/// [`quote_path`], where `quote_space` says whether a space alone forces
+/// quotes (`status` does, `diff` headers don't).
+pub(crate) fn quote_path_with(path: &[u8], quote_space: bool) -> Vec<u8> {
     let needs_quotes = path
         .iter()
         .copied()
-        .any(|b| !is_printable(b) || matches!(b, b' ' | b'"' | b'\\'));
+        .any(|b| !is_printable(b) || matches!(b, b'"' | b'\\') || (quote_space && b == b' '));
     if !needs_quotes {
         return path.to_vec();
     }

@@ -98,6 +98,20 @@ pub enum Command {
         porcelain: bool,
     },
 
+    /// Show changes between the index and the working tree (or HEAD and the index)
+    Diff {
+        /// Compare HEAD with the index instead of the index with the working tree
+        #[arg(long, visible_alias = "staged")]
+        cached: bool,
+
+        /// Lines of context around each change
+        #[arg(short = 'U', long = "unified", default_value_t = 3)]
+        context: usize,
+
+        /// Only show changes below these paths
+        paths: Vec<PathBuf>,
+    },
+
     /// Switch branches or check out a commit, updating the working tree
     Checkout {
         /// Create a new branch at HEAD and switch to it
