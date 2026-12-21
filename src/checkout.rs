@@ -22,7 +22,7 @@ use crate::tree::EntryMode;
 use crate::worktree;
 
 /// Every file in a commit's tree, keyed by its full path.
-type Snapshot = BTreeMap<Vec<u8>, (EntryMode, ObjectId)>;
+pub(crate) type Snapshot = BTreeMap<Vec<u8>, (EntryMode, ObjectId)>;
 
 /// Validates a short branch name and returns its full ref name.
 pub fn branch_ref(name: &str) -> Result<String> {
@@ -166,7 +166,7 @@ fn check_for_conflicts(
     }
 }
 
-fn snapshot_of_head(repo: &Repository) -> Result<Snapshot> {
+pub(crate) fn snapshot_of_head(repo: &Repository) -> Result<Snapshot> {
     match repo.head_commit()? {
         Some(id) => snapshot_of_commit(repo, &id),
         None => Ok(Snapshot::new()),
