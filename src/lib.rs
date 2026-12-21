@@ -1,5 +1,6 @@
 //! `mini-git`: a small, Git-compatible version control system.
 
+pub mod branch;
 pub mod checkout;
 pub mod cli;
 pub mod commit;
@@ -11,9 +12,11 @@ pub mod history;
 pub mod identity;
 pub mod ignore;
 pub mod index;
+pub mod merge;
 pub mod object;
 pub mod patch;
 pub mod repo;
+pub mod revision;
 pub mod status;
 pub mod tree;
 pub mod worktree;
@@ -76,7 +79,28 @@ pub fn run(cli: Cli) -> Result<()> {
             },
         ),
         Command::Commit { messages } => run_commit(&messages),
-        Command::Log => run_log(),
+        Command::Log {
+            oneline,
+            max_count,
+            revision,
+        } => run_log(revision.as_deref(), oneline, max_count),
+        Command::Branch {
+            delete,
+            force_delete,
+            rename,
+            args,
+        } => run_branch(delete, force_delete, rename, &args),
+        Command::RevParse {
+            short,
+            abbrev_ref,
+            revs,
+        } => run_rev_parse(short, abbrev_ref, &revs),
+        Command::MergeBase { all, a, b } => run_merge_base(all, &a, &b),
+        Command::Merge {
+            no_ff,
+            message,
+            target,
+        } => run_merge(&target, no_ff, message.as_deref()),
         Command::Add { paths } => add(&paths),
         Command::Status { .. } => run_status(),
         Command::Diff {
@@ -260,14 +284,29 @@ fn run_commit(messages: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `log`: print history from HEAD in `git log`'s default format.
-fn run_log() -> Result<()> {
+/// `log [--oneline] [-n <n>] [<rev>]`: history from `rev` (default `HEAD`).
+fn run_log(revision: Option<&str>, oneline: bool, max_count: Option<usize>) -> Result<()> {
     let repo = Repository::discover(Path::new("."))?;
-    let start = repo.head_commit()?.ok_or(Error::NoCommits)?;
+    let start = match revision {
+        Some(spec) => revision::resolve_commit(&repo, spec)?,
+        None => repo.head_commit()?.ok_or(Error::NoCommits)?,
+    };
 
     let mut out = BufWriter::new(io::stdout().lock());
-    for (n, item) in History::new(&repo, start)?.enumerate() {
+    let walk = History::new(&repo, start)?.take(max_count.unwrap_or(usize::MAX));
+    for (n, item) in walk.enumerate() {
         let (id, commit) = item?;
+        if oneline {
+            // Git joins the first paragraph's lines with spaces.
+            let subject: Vec<&str> = commit
+                .message
+                .lines()
+                .skip_while(|line| line.trim().is_empty())
+                .take_while(|line| !line.trim().is_empty())
+                .collect();
+            writeln!(out, "{} {}", id.short(), subject.join(" ")).map_err(stdout_err)?;
+            continue;
+        }
         if n > 0 {
             writeln!(out).map_err(stdout_err)?;
         }
@@ -348,6 +387,94 @@ fn run_diff(cached: bool, context: usize, paths: &[PathBuf]) -> Result<()> {
         patch::write_pair(&mut out, &pair, context).map_err(stdout_err)?;
     }
     out.flush().map_err(stdout_err)
+}
+
+/// `branch`: list with no arguments, create with a name (and optional start
+/// point), `-d`/`-D` to delete, `-m` to rename.
+fn run_branch(delete: bool, force_delete: bool, rename: bool, args: &[String]) -> Result<()> {
+    let repo = Repository::discover(Path::new("."))?;
+    if delete || force_delete {
+        if args.is_empty() {
+            return Err(Error::Usage("branch -d <name>..."));
+        }
+        for name in args {
+            let tip = branch::delete(&repo, name, force_delete)?;
+            println!("Deleted branch {name} (was {}).", tip.short());
+        }
+        return Ok(());
+    }
+    if rename {
+        return match args {
+            [new] => branch::rename(&repo, None, new),
+            [old, new] => branch::rename(&repo, Some(old), new),
+            _ => Err(Error::Usage("branch -m [<old>] <new>")),
+        };
+    }
+    match args {
+        [] => {
+            if let Head::Detached(id) = repo.head()? {
+                println!("* (HEAD detached at {})", id.short());
+            }
+            let current = branch::current(&repo)?;
+            for (name, _) in branch::list(&repo)? {
+                let marker = if current.as_deref() == Some(name.as_str()) {
+                    "*"
+                } else {
+                    " "
+                };
+                println!("{marker} {name}");
+            }
+            Ok(())
+        }
+        [name] => branch::create(&repo, name, None).map(drop),
+        [name, start] => branch::create(&repo, name, Some(start)).map(drop),
+        _ => Err(Error::Usage("branch [<name> [<start-point>]]")),
+    }
+}
+
+/// `rev-parse [--short] [--abbrev-ref] <rev>...`
+fn run_rev_parse(short: bool, abbrev_ref: bool, revs: &[String]) -> Result<()> {
+    let repo = Repository::discover(Path::new("."))?;
+    for rev in revs {
+        if abbrev_ref {
+            println!("{}", revision::abbreviated_ref(&repo, rev)?);
+        } else {
+            let id = revision::resolve(&repo, rev)?;
+            println!("{}", if short { id.short() } else { id.to_hex() });
+        }
+    }
+    Ok(())
+}
+
+/// `merge-base [--all] <a> <b>`
+fn run_merge_base(all: bool, a: &str, b: &str) -> Result<()> {
+    let repo = Repository::discover(Path::new("."))?;
+    let a = revision::resolve_commit(&repo, a)?;
+    let b = revision::resolve_commit(&repo, b)?;
+    let bases = history::merge_bases(&repo, &a, &b)?;
+    if bases.is_empty() {
+        return Err(Error::NoMergeBase);
+    }
+    for id in bases.iter().take(if all { usize::MAX } else { 1 }) {
+        println!("{id}");
+    }
+    Ok(())
+}
+
+/// `merge [--no-ff] [-m <msg>] <target>`
+fn run_merge(target: &str, no_ff: bool, message: Option<&str>) -> Result<()> {
+    let repo = Repository::discover(Path::new("."))?;
+    match merge::merge(&repo, target, no_ff, message)? {
+        merge::Outcome::UpToDate => println!("Already up to date."),
+        merge::Outcome::FastForward { from, to } => {
+            if let Some(from) = from {
+                println!("Updating {}..{}", from.short(), to.short());
+            }
+            println!("Fast-forward");
+        }
+        merge::Outcome::MergeCommit(id) => println!("Merge commit {} created.", id.short()),
+    }
+    Ok(())
 }
 
 /// `checkout [-b] <target>`: switch branches or detach HEAD at a commit.

@@ -77,8 +77,19 @@ pub enum Command {
         messages: Vec<String>,
     },
 
-    /// Show commit history, newest first, starting at HEAD
-    Log,
+    /// Show commit history, newest first, starting at HEAD or a given revision
+    Log {
+        /// One line per commit: abbreviated id and subject
+        #[arg(long)]
+        oneline: bool,
+
+        /// Stop after this many commits
+        #[arg(short = 'n', long = "max-count")]
+        max_count: Option<usize>,
+
+        /// Where to start (default: HEAD)
+        revision: Option<String>,
+    },
 
     /// Stage files, directories or deletions for the next commit
     Add {
@@ -110,6 +121,66 @@ pub enum Command {
 
         /// Only show changes below these paths
         paths: Vec<PathBuf>,
+    },
+
+    /// List, create, delete or rename branches
+    Branch {
+        /// Delete the named branches (only if fully merged into HEAD)
+        #[arg(short = 'd', long = "delete", conflicts_with_all = ["force_delete", "rename"])]
+        delete: bool,
+
+        /// Delete the named branches even if not merged
+        #[arg(short = 'D', id = "force_delete", conflicts_with = "rename")]
+        force_delete: bool,
+
+        /// Rename a branch: `-m [<old>] <new>`
+        #[arg(short = 'm', long = "move")]
+        rename: bool,
+
+        /// Names (and for creation an optional start point)
+        args: Vec<String>,
+    },
+
+    /// Print the full id of each revision (`HEAD~2`, `main^2`, `v1.0`, ...)
+    RevParse {
+        /// Print abbreviated ids (7 digits)
+        #[arg(long)]
+        short: bool,
+
+        /// Print the short name of a ref instead of its id
+        #[arg(long)]
+        abbrev_ref: bool,
+
+        /// Revisions to resolve
+        #[arg(required = true)]
+        revs: Vec<String>,
+    },
+
+    /// Print the best common ancestor of two commits
+    MergeBase {
+        /// Print every best common ancestor, not just the newest
+        #[arg(long)]
+        all: bool,
+
+        /// First commit
+        a: String,
+
+        /// Second commit
+        b: String,
+    },
+
+    /// Merge another branch or commit into the current branch
+    Merge {
+        /// Create a merge commit even when a fast-forward is possible
+        #[arg(long)]
+        no_ff: bool,
+
+        /// Merge commit message
+        #[arg(short = 'm', long = "message")]
+        message: Option<String>,
+
+        /// Branch or commit to merge
+        target: String,
     },
 
     /// Switch branches or check out a commit, updating the working tree
