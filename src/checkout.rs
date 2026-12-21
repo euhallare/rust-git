@@ -18,6 +18,7 @@ use crate::error::{Error, Result};
 use crate::index::{Index, IndexEntry, Stat};
 use crate::object::{ObjectId, ObjectKind};
 use crate::repo::{Head, Repository, validate_ref_name, write_locked};
+use crate::revision;
 use crate::tree::EntryMode;
 use crate::worktree;
 
@@ -44,21 +45,16 @@ pub fn branch_ref(name: &str) -> Result<String> {
     Ok(full)
 }
 
-/// Resolves what `checkout <name>` means: an existing branch, else a full
-/// commit id (which detaches `HEAD`).
+/// Resolves what `checkout <name>` means: an existing branch, else any
+/// revision (`HEAD~2`, a tag, an abbreviated id), which detaches `HEAD`.
 pub fn resolve_target(repo: &Repository, name: &str) -> Result<(Head, ObjectId)> {
     if let Ok(refname) = branch_ref(name)
         && let Some(id) = repo.resolve_ref(&refname)?
     {
         return Ok((Head::Branch(refname), id));
     }
-    match name.parse::<ObjectId>() {
-        Ok(id) => {
-            repo.read_commit(&id)?; // must exist and really be a commit
-            Ok((Head::Detached(id), id))
-        }
-        Err(_) => Err(Error::UnknownRevision(name.to_owned())),
-    }
+    let id = revision::resolve_commit(repo, name)?;
+    Ok((Head::Detached(id), id))
 }
 
 /// `checkout -b <name>`: create a branch at `HEAD` and switch to it.
