@@ -203,6 +203,74 @@ impl Repository {
         }
     }
 
+    /// Every loose ref below `prefix` (e.g. `refs/heads`), sorted by full name.
+    ///
+    /// `.lock` files are skipped. Packed refs are not supported.
+    pub fn list_refs(&self, prefix: &str) -> Result<Vec<(String, ObjectId)>> {
+        validate_ref_name(&format!("{prefix}/x"))?;
+        let mut found = Vec::new();
+        collect_refs(&self.git_dir.join(prefix), prefix, &mut found)?;
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(found)
+    }
+
+    /// Deletes a loose ref and any directories it leaves empty. Returns
+    /// whether the ref existed.
+    pub fn delete_ref(&self, name: &str) -> Result<bool> {
+        validate_ref_name(name)?;
+        let path = self.git_dir.join(name);
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(Error::at(&path)(e)),
+        }
+        // `refs/heads/feature/x` leaves `refs/heads/feature/` behind; tidy up,
+        // but never remove the standard `refs/heads` and `refs/tags`.
+        let keep = [
+            self.git_dir.join("refs"),
+            self.git_dir.join("refs/heads"),
+            self.git_dir.join("refs/tags"),
+        ];
+        let mut dir = path.parent();
+        while let Some(d) = dir {
+            if keep.iter().any(|k| k == d) || fs::remove_dir(d).is_err() {
+                break;
+            }
+            dir = d.parent();
+        }
+        Ok(true)
+    }
+
+    /// Loose objects whose hex id starts with `prefix` (at least 4 hex digits).
+    pub fn find_by_prefix(&self, prefix: &str) -> Result<Vec<ObjectId>> {
+        let prefix = prefix.to_ascii_lowercase();
+        if prefix.len() < 4 || !prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(Vec::new());
+        }
+        let (dir_name, rest) = prefix.split_at(2);
+        let dir = self.git_dir.join("objects").join(dir_name);
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(Error::at(&dir)(e)),
+        };
+        let mut ids = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(Error::at(&dir))?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            // Skip temp files and anything that isn't a 38-digit object name.
+            if name.len() == 38
+                && name.starts_with(rest)
+                && let Ok(id) = format!("{dir_name}{name}").parse()
+            {
+                ids.push(id);
+            }
+        }
+        ids.sort();
+        Ok(ids)
+    }
+
     /// Points a ref (e.g. `refs/heads/main`) at `id`, creating it if needed.
     pub fn update_ref(&self, name: &str, id: &ObjectId) -> Result<()> {
         validate_ref_name(name)?;
@@ -224,6 +292,35 @@ impl Repository {
         let (dir, file) = hex.split_at(2);
         self.git_dir.join("objects").join(dir).join(file)
     }
+}
+
+/// Recursively reads the ref files below `dir`, whose ref name is `name`.
+fn collect_refs(dir: &Path, name: &str, out: &mut Vec<(String, ObjectId)>) -> Result<()> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(Error::at(dir)(e)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(Error::at(dir))?;
+        let path = entry.path();
+        let file_name = entry.file_name();
+        let Some(file_name) = file_name.to_str() else {
+            continue;
+        };
+        if file_name.ends_with(".lock") {
+            continue;
+        }
+        let ref_name = format!("{name}/{file_name}");
+        let file_type = entry.file_type().map_err(Error::at(&path))?;
+        if file_type.is_dir() {
+            collect_refs(&path, &ref_name, out)?;
+        } else if file_type.is_file() {
+            let text = fs::read_to_string(&path).map_err(Error::at(&path))?;
+            out.push((ref_name, text.trim().parse()?));
+        }
+    }
+    Ok(())
 }
 
 /// Accepts only `refs/<non-empty components>` with no `.` or `..` parts, so a

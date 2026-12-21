@@ -113,6 +113,34 @@ pub enum Error {
     #[error("object {0} is not a blob")]
     NotABlob(ObjectId),
 
+    /// An abbreviated object id matches more than one object.
+    #[error("short object id {0:?} is ambiguous")]
+    AmbiguousRevision(String),
+
+    /// `rev^N` or `rev~N` asked for a parent the commit doesn't have.
+    #[error("{rev:?} has no parent number {number}")]
+    NoSuchParent { rev: String, number: usize },
+
+    /// `branch -d`/`-m` named a branch that doesn't exist.
+    #[error("branch {0:?} not found")]
+    NoSuchBranch(String),
+
+    /// `branch -d` on a branch whose commits aren't all reachable from `HEAD`.
+    #[error("the branch {0:?} is not fully merged (use -D to delete it anyway)")]
+    NotFullyMerged(String),
+
+    /// The branch can't be deleted because it is the one checked out.
+    #[error("cannot delete the branch {0:?}: it is checked out")]
+    BranchCheckedOut(String),
+
+    /// Two commits have no common ancestor.
+    #[error("no common ancestor found")]
+    NoMergeBase,
+
+    /// The command was used with the wrong arguments.
+    #[error("usage: {0}")]
+    Usage(&'static str),
+
     /// A feature that mini-git deliberately doesn't implement.
     #[error("not supported: {0}")]
     Unsupported(&'static str),
