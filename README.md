@@ -19,7 +19,11 @@ Built as a learning project: no Git libraries, only `sha1`, `flate2` and `hex` f
 | `status` | Short-format status: staged, unstaged and untracked (also `-s`, `--porcelain`) |
 | `diff [--cached] [-U<n>] [path...]` | Unified diff (Myers) of index vs working tree, or HEAD vs index |
 | `commit -m <msg>` | Commit the index and advance the branch |
-| `log` | Walk history (date-ordered graph walk, handles merges) |
+| `log [--oneline] [-n N] [rev]` | Walk history from any revision (date-ordered graph walk, handles merges) |
+| `branch [-d\|-D\|-m] [name [start]]` | List, create, delete (with merged check) and rename branches |
+| `rev-parse [--short\|--abbrev-ref] <rev>...` | Resolve `HEAD~2`, `main^2`, tags and abbreviated ids |
+| `merge-base [--all] <a> <b>` | Best common ancestor(s), including criss-cross histories |
+| `merge [--no-ff] [-m msg] <rev>` | Fast-forward or `--no-ff` merge commit (diverged histories: next milestone) |
 | `checkout [-b] <branch\|commit-id>` | Switch snapshots; refuses to overwrite local changes |
 
 ## How it is verified
@@ -30,6 +34,7 @@ Every feature is tested differentially against the real `git` binary:
 - **Real git accepts our data:** repositories we create pass `git fsck --strict`, and `git log`/`git status` work on them.
 - **We accept git's data:** we read objects, trees and indexes written by git (including its index extensions).
 - **Output parity:** `log`, `ls-tree`, `status` and `diff` output is byte-identical to git's (`diff` is compared with `git diff --no-indent-heuristic`, including thousands of randomized edits; `MINI_GIT_FUZZ_ROUNDS=5000 cargo test --release --test diff` runs it harder).
+- **Revisions, branches and merges:** `rev-parse` agrees with git on ~55 spellings (suffix chains, tags, nested branch names, ambiguous abbreviations); `merge` runs side by side with git on identical copies of a repository and must produce the same commit ids, index and work tree; merge bases and ancestry are checked against git on random commit graphs, including criss-crosses.
 - **Failure paths:** corrupt objects, bad ids, empty messages, missing identity and unsafe checkouts are all covered.
 
 ```bash
@@ -57,7 +62,7 @@ worktree.rs  index.rs      checkout.rs    history.rs
   SHA-1)          entries)     message cleanup)
 ```
 
-`status.rs` (three-way comparison) and `ignore.rs` (`.gitignore` patterns) sit beside `worktree.rs`. `diff.rs` is a pure line-diff library (Myers with Git's pre- and post-processing) and `patch.rs` turns repository state into `git diff` output. `date.rs`, `config.rs` and `identity.rs` are small leaf modules (timestamps, config reading, author resolution).
+`status.rs` (three-way comparison) and `ignore.rs` (`.gitignore` patterns) sit beside `worktree.rs`. `revision.rs` parses revisions, `branch.rs` manages `refs/heads`, and `merge.rs` joins histories (`history.rs` supplies merge bases). `diff.rs` is a pure line-diff library (Myers with Git's pre- and post-processing) and `patch.rs` turns repository state into `git diff` output. `date.rs`, `config.rs` and `identity.rs` are small leaf modules (timestamps, config reading, author resolution).
 
 ## Interesting details
 
@@ -70,4 +75,4 @@ worktree.rs  index.rs      checkout.rs    history.rs
 
 ## Limitations
 
-Loose objects only (no packfiles), `.gitignore` without POSIX classes or the global ignore file, `status` without rename detection or the long format, `diff` without Git's indent heuristic, rename detection or the speed heuristics for huge edit scripts, no `merge`/`branch`, no remotes, index v2 only, full 40-character ids only, UTC default timezone. Unix only.
+Loose objects only (no packfiles), `.gitignore` without POSIX classes or the global ignore file, `status` without rename detection or the long format, `diff` without Git's indent heuristic, rename detection or the speed heuristics for huge edit scripts, `merge` handles only fast-forward and `--no-ff` (no three-way content merge yet), no `@{...}` or `^{type}` revision syntax, no packed refs, no reflogs (so a detached `HEAD` is always shown as "detached at"), no remotes, index v2 only, abbreviated ids only resolve loose objects, UTC default timezone. Unix only.
