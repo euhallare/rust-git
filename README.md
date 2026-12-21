@@ -16,6 +16,7 @@ Built as a learning project: no Git libraries, only `sha1`, `flate2` and `hex` f
 | `add <path>...` | Stage files, directories or deletions (writes the v2 index) |
 | `write-tree` | Write the index as nested tree objects |
 | `ls-tree [-r] [--name-only] <id>` | List a tree |
+| `status` | Short-format status: staged, unstaged and untracked (also `-s`, `--porcelain`) |
 | `commit -m <msg>` | Commit the index and advance the branch |
 | `log` | Walk history (date-ordered graph walk, handles merges) |
 | `checkout [-b] <branch\|commit-id>` | Switch snapshots; refuses to overwrite local changes |
@@ -27,7 +28,7 @@ Every feature is tested differentially against the real `git` binary:
 - **Same ids:** blob, tree and commit ids from mini-git equal git's for the same input (including empty files, NUL bytes, Unicode names, symlinks, executables).
 - **Real git accepts our data:** repositories we create pass `git fsck --strict`, and `git log`/`git status` work on them.
 - **We accept git's data:** we read objects, trees and indexes written by git (including its index extensions).
-- **Output parity:** `log` and `ls-tree` output is byte-identical to git's.
+- **Output parity:** `log`, `ls-tree` and `status` output is byte-identical to git's.
 - **Failure paths:** corrupt objects, bad ids, empty messages, missing identity and unsafe checkouts are all covered.
 
 ```bash
@@ -55,7 +56,7 @@ worktree.rs  index.rs      checkout.rs    history.rs
   SHA-1)          entries)     message cleanup)
 ```
 
-`date.rs`, `config.rs` and `identity.rs` are small leaf modules (timestamps, config reading, author resolution).
+`status.rs` (three-way comparison) and `ignore.rs` (`.gitignore` patterns) sit beside `worktree.rs`. `date.rs`, `config.rs` and `identity.rs` are small leaf modules (timestamps, config reading, author resolution).
 
 ## Interesting details
 
@@ -67,4 +68,4 @@ worktree.rs  index.rs      checkout.rs    history.rs
 
 ## Limitations
 
-Loose objects only (no packfiles), no `.gitignore`, no `status`/`diff`/`merge`/`branch`, no remotes, index v2 only, full 40-character ids only, UTC default timezone. Unix only.
+Loose objects only (no packfiles), `.gitignore` without POSIX classes or the global ignore file, `status` without rename detection or the long format, no `diff`/`merge`/`branch`, no remotes, index v2 only, full 40-character ids only, UTC default timezone. Unix only.
