@@ -49,8 +49,13 @@ versions. Neither command moves HEAD or changes `ORIG_HEAD`.
 `--source` (`-s`) accepts a commit, a tag pointing to a commit, or a tree ID.
 `--staged` (`-S`) and `--worktree` (`-W`) can be combined. **Restore can
 discard edits or delete tracked files that are absent from the source.**
-Mini-git refuses to overwrite untracked obstructions or discard a staged
-ancestor outside the selection. Select the whole path for a file/directory swap.
+Restoring to the working tree can also **overwrite an untracked file**
+at the selected path or replace a regular file blocking a directory.
+For example, restoring `config/settings.json` can replace a file named
+`config` with a directory. With `--staged` alone, the conflicting file
+entry is removed from the index and the file on disk stays intact.
+Save any content you need before restoring. Mini-git still refuses to
+follow parent symlinks or delete untracked children to replace a directory.
 
 Ordinary `rm` protects modified files and staged changes. For a file still
 on disk, `--cached` requires the staged version to match HEAD or the working

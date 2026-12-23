@@ -52,30 +52,21 @@ pub(crate) fn run(
         return Err(Error::UnmergedPath(PathBuf::from(OsStr::from_bytes(path))));
     }
 
-    if staged {
-        // Index::insert resolves file/directory collisions. Never let that
-        // silently discard an ancestor outside the user's selection.
-        for path in &selected {
-            if wanted.contains_key(path)
-                && path.iter().enumerate().any(|(i, &c)| {
-                    c == b'/' && index.tracks(&path[..i]) && !selected.contains(&path[..i])
-                })
-            {
-                return Err(Error::UnsafePath(PathBuf::from(OsStr::from_bytes(path))));
-            }
-        }
-    }
-
-    // Construct the worktree plan against the original index. Newly selected
-    // source files must not make untracked obstructions appear tracked.
     let plan = if working {
         repo.check_lock("index")?;
         let paths = selected.iter().map(Vec::as_slice).collect();
-        Some(WorktreePlan::plan(repo, &index, &wanted, paths, false)?)
+        Some(WorktreePlan::plan(
+            repo,
+            &index,
+            &wanted,
+            paths,
+            Operation::Restore,
+        )?)
     } else {
         for path in &selected {
-            // A selected ancestor may itself be changing into a directory.
-            worktree::parents_exist(repo.work_tree(), path, &selected)?;
+            // A regular file can remain on disk while the index contains
+            // its descendants. Index::insert removes the conflicting entry.
+            worktree::inspect_parents(repo.work_tree(), path, &selected)?;
             if let Some(&(mode, id)) = wanted.get(path) {
                 validate_blob(repo, mode, id)?;
             }
@@ -114,6 +105,15 @@ fn validate_blob(repo: &Repository, mode: EntryMode, id: ObjectId) -> Result<()>
     Ok(())
 }
 
+/// Restore may replace a selected untracked file or a regular file blocking
+/// its path. Reset and abort retain their existing local-work checks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Operation {
+    Restore,
+    HardReset,
+    Abort,
+}
+
 /// Only exact, checked file paths may be removed. Never recursively delete
 /// directories or follow a symlink into a different working tree.
 #[derive(Default)]
@@ -128,7 +128,7 @@ impl WorktreePlan {
         index: &Index,
         wanted: &Snapshot,
         paths: BTreeSet<&[u8]>,
-        aborting: bool,
+        operation: Operation,
     ) -> Result<Self> {
         let mut plan = Self::default();
         let mut directories = Vec::new();
@@ -152,7 +152,7 @@ impl WorktreePlan {
             }
             let staged = index.get(path).map(|e| (e.mode, e.id));
             let unresolved = staged.is_none() && index.tracks(path);
-            if aborting && !unresolved && staged == target {
+            if operation == Operation::Abort && !unresolved && staged == target {
                 continue;
             }
             if matches!(staged, Some((EntryMode::Submodule, _))) {
@@ -162,12 +162,20 @@ impl WorktreePlan {
                 validate_blob(repo, mode, id)?;
             }
             let abs = repo.work_tree().join(rel);
-            let disk = if worktree::parents_exist(repo.work_tree(), path, &plan.remove)? {
-                worktree::working_entry(&abs)?
-            } else {
-                None
+            let disk = match worktree::inspect_parents(repo.work_tree(), path, &plan.remove)? {
+                worktree::Parents::Present => worktree::working_entry(&abs)?,
+                worktree::Parents::Missing => None,
+                worktree::Parents::File(prefix) if operation == Operation::Restore => {
+                    if target.is_some() {
+                        plan.remove.insert(prefix.to_vec());
+                    }
+                    None
+                }
+                worktree::Parents::File(prefix) => {
+                    return Err(Error::UnsafePath(OsStr::from_bytes(prefix).into()));
+                }
             };
-            if aborting && !unresolved && disk.is_some() && disk != staged {
+            if operation == Operation::Abort && !unresolved && disk.is_some() && disk != staged {
                 return Err(conflict());
             }
             if disk == target {
@@ -181,7 +189,9 @@ impl WorktreePlan {
                         directories.push(abs);
                     }
                 }
-                Some(_) if !index.tracks(path) => return Err(conflict()),
+                Some(_) if operation != Operation::Restore && !index.tracks(path) => {
+                    return Err(conflict());
+                }
                 Some(_) => {
                     plan.remove.insert(path.to_vec());
                 }
