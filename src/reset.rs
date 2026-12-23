@@ -9,7 +9,7 @@ use crate::error::{Error, Result};
 use crate::index::{Index, IndexEntry};
 use crate::merge;
 use crate::object::ObjectId;
-use crate::repo::{Head, LockedWrite, Repository};
+use crate::repo::{LockedWrite, Repository};
 use crate::restore::{Operation, WorktreePlan};
 use crate::revision;
 use crate::worktree;
@@ -46,7 +46,13 @@ pub(crate) fn run(
         let tree = snapshot(repo, target)?;
         return reset_paths(repo, index, &tree, &paths);
     }
-    whole(repo, index, target, mode)
+    whole(
+        repo,
+        index,
+        target,
+        mode,
+        args.first().and_then(|s| s.to_str()).unwrap_or("HEAD"),
+    )
 }
 
 fn parse_target<'a>(
@@ -77,6 +83,7 @@ fn parse_target<'a>(
     match resolved {
         Some(Ok(_)) if exists => Err(Error::AmbiguousPath(first.clone())),
         Some(Ok(id)) => Ok((Some(id), rest)),
+        Some(Err(e)) if first.to_str().is_some_and(|s| s.contains("@{")) => Err(e),
         _ if exists || index.tracks(raw) || index.contains_dir(raw) => {
             Ok((repo.head_commit()?, args))
         }
@@ -114,10 +121,22 @@ fn reset_paths(
 }
 
 pub(crate) fn abort(repo: &Repository) -> Result<()> {
-    whole(repo, Index::load(repo)?, repo.head_commit()?, Mode::Abort)
+    whole(
+        repo,
+        Index::load(repo)?,
+        repo.head_commit()?,
+        Mode::Abort,
+        "HEAD",
+    )
 }
 
-fn whole(repo: &Repository, index: Index, target: Option<ObjectId>, mode: Mode) -> Result<()> {
+fn whole(
+    repo: &Repository,
+    index: Index,
+    target: Option<ObjectId>,
+    mode: Mode,
+    spec: &str,
+) -> Result<()> {
     let old = repo.head_commit()?;
     let pending = merge::pending(repo)?.is_some();
     if mode == Mode::Soft {
@@ -134,19 +153,9 @@ fn whole(repo: &Repository, index: Index, target: Option<ObjectId>, mode: Mode) 
 
     // Reserve each destination before applying any planned worktree changes.
     let original = old.map(|id| repo.prepare_orig_head(id)).transpose()?;
-    let tip = if let Some(id) = target {
-        let name = match repo.head()? {
-            Head::Branch(name) => name,
-            Head::Detached(_) => "HEAD".to_owned(),
-        };
-        Some(LockedWrite::prepare(
-            &repo.git_dir().join(name),
-            format!("{id}\n").as_bytes(),
-        )?)
-    } else {
-        None
-    };
-
+    let tip = target
+        .map(|id| repo.prepare_tip(id, &format!("reset: moving to {spec}")))
+        .transpose()?;
     if mode != Mode::Soft {
         let wanted = snapshot(repo, target)?;
         let mut next = Index::default();
