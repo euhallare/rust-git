@@ -10,6 +10,21 @@ use crate::object::{ObjectId, ObjectKind};
 /// Every way a `mini-git` operation can fail.
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("no stash entries found")]
+    NoStash,
+    #[error("invalid stash entry: {0:?}")]
+    InvalidStash(String),
+    #[error("stash ref and reflog disagree or changed during the operation")]
+    StashChanged,
+    #[error("cannot restore the saved index; retry without --index")]
+    StashIndexConflict,
+    #[error("stash conflicts in:\n\t{}\nresolve with add or rm; the stash entry was kept", .0.join("\n\t"))]
+    StashConflicts(Vec<String>),
+    #[error("stash saved, but cleanup failed: {0}")]
+    StashCleanup(Box<Error>),
+    #[error("stash applied, but removal failed: {0}")]
+    StashRemoval(Box<Error>),
+
     #[error("malformed reflog {} at line {}", .0.display(), .1)]
     InvalidReflog(PathBuf, usize),
     #[error("no reflog history for {0}")]
