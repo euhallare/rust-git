@@ -68,6 +68,7 @@ pub fn stage_path(repo: &Repository, index: &mut Index, rel: &Path) -> Result<()
             // remember what was in the index before the directory is cleared.
             let previous = index.clone();
             let mut ignore = ignore_for_ancestors(repo, rel_bytes)?;
+            index.remove(rel_bytes);
             index.remove_dir(rel_bytes);
             stage_dir(repo, index, &mut ignore, &previous, &abs, rel_bytes, false)
         }
@@ -204,7 +205,7 @@ fn stage_entries(
             stage_dir(repo, index, ignore, previous, &path, &child_rel, ignored)?;
         } else if file_type.is_file() || file_type.is_symlink() {
             let ignored = inside_ignored || ignore.is_ignored(&child_rel, false);
-            if ignored && previous.get(&child_rel).is_none() {
+            if ignored && !previous.tracks(&child_rel) {
                 continue;
             }
             let meta = fs::symlink_metadata(&path).map_err(Error::at(&path))?;
