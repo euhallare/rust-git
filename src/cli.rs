@@ -169,6 +169,26 @@ pub enum Command {
         b: String,
     },
 
+    /// Move the current tip or restore selected paths in the index
+    #[command(group(ArgGroup::new("mode").args(["soft", "mixed", "hard"])))]
+    Reset {
+        /// Keep the index and working files
+        #[arg(long)]
+        soft: bool,
+        /// Reset the index and keep working files (default)
+        #[arg(long)]
+        mixed: bool,
+        /// Discard tracked changes in the index and working tree
+        #[arg(long)]
+        hard: bool,
+        /// Optional revision followed by paths
+        #[arg(value_name = "REV_OR_PATH")]
+        args: Vec<PathBuf>,
+        /// Explicit paths after --
+        #[arg(last = true, value_name = "PATH")]
+        paths: Option<Vec<PathBuf>>,
+    },
+
     /// Merge another branch or commit into the current branch
     Merge {
         /// Create a merge commit even when a fast-forward is possible
@@ -179,8 +199,17 @@ pub enum Command {
         #[arg(short = 'm', long = "message")]
         message: Option<String>,
 
+        /// Abandon a pending merge and restore the pre-merge snapshot
+        #[arg(long, conflicts_with_all = ["resume", "target", "message", "no_ff"])]
+        abort: bool,
+
+        /// Commit resolved paths with the saved merge message
+        #[arg(long = "continue", conflicts_with_all = ["target", "message", "no_ff"])]
+        resume: bool,
+
         /// Branch or commit to merge
-        target: String,
+        #[arg(required_unless_present_any = ["abort", "resume"])]
+        target: Option<String>,
     },
 
     /// Switch branches or check out a commit, updating the working tree

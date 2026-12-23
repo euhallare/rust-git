@@ -35,6 +35,27 @@ pub enum Outcome {
 /// `no_ff` forces a merge commit even when a fast-forward is possible, and
 /// `message` replaces the default `Merge branch '<spec>'` text.
 pub fn merge(repo: &Repository, spec: &str, no_ff: bool, message: Option<&str>) -> Result<Outcome> {
+    let original = repo
+        .head_commit()?
+        .map(|id| repo.prepare_orig_head(id))
+        .transpose()?;
+    let result = merge_inner(repo, spec, no_ff, message);
+    // A conflict starts a real merge. A rejected operation must leave the
+    // previous ORIG_HEAD intact.
+    if let Some(saved) = original
+        && matches!(result, Ok(_) | Err(Error::MergeConflicts(_)))
+    {
+        saved.commit()?;
+    }
+    result
+}
+
+fn merge_inner(
+    repo: &Repository,
+    spec: &str,
+    no_ff: bool,
+    message: Option<&str>,
+) -> Result<Outcome> {
     let index = ensure_idle(repo)?;
     let theirs = revision::resolve_commit(repo, spec)?;
     let head = repo.head()?;
@@ -88,7 +109,7 @@ pub fn merge(repo: &Repository, spec: &str, no_ff: bool, message: Option<&str>) 
     let plan = three_way::plan(repo, &ancestor, &current, &target, spec)?;
     let update =
         checkout::Update::prepare(repo, &current, plan.files, index, Some(plan.conflicts))?;
-    check_lock(repo, "index")?;
+    repo.check_lock("index")?;
     if update.index.conflicts().next().is_some() {
         let mut msg = text.into_bytes();
         msg.extend_from_slice(b"\n# Conflicts:\n");
@@ -107,13 +128,10 @@ pub fn merge(repo: &Repository, spec: &str, no_ff: bool, message: Option<&str>) 
         return Err(Error::MergeConflicts(paths));
     }
 
-    check_lock(
-        repo,
-        match &head {
-            Head::Branch(name) => name,
-            Head::Detached(_) => "HEAD",
-        },
-    )?;
+    repo.check_lock(match &head {
+        Head::Branch(name) => name,
+        Head::Detached(_) => "HEAD",
+    })?;
     let tree = update.index.write_tree(repo)?;
     let id = write_commit(repo, ours, theirs, tree, text)?;
     update.apply(repo, &current)?;
@@ -139,16 +157,6 @@ fn write_commit(
     repo.write_object(ObjectKind::Commit, &merge_commit.encode())
 }
 
-/// Fail before changing files if another writer already holds the lock.
-/// Actual writes still use the repository's exclusive lock and rename.
-fn check_lock(repo: &Repository, name: &str) -> Result<()> {
-    let lock = repo.git_dir().join(format!("{name}.lock"));
-    if lock.try_exists().map_err(Error::at(&lock))? {
-        return Err(Error::at(&lock)(io::ErrorKind::AlreadyExists.into()));
-    }
-    Ok(())
-}
-
 pub(crate) fn ensure_idle(repo: &Repository) -> Result<Index> {
     if pending(repo)?.is_some() {
         return Err(Error::MergeInProgress);
@@ -159,12 +167,7 @@ pub(crate) fn ensure_idle(repo: &Repository) -> Result<Index> {
 }
 
 pub(crate) fn pending(repo: &Repository) -> Result<Option<ObjectId>> {
-    let path = repo.git_dir().join("MERGE_HEAD");
-    match fs::read_to_string(&path) {
-        Ok(text) => text.trim().parse().map(Some),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(Error::at(&path)(err)),
-    }
+    repo.read_pseudoref("MERGE_HEAD")
 }
 
 fn begin(repo: &Repository, theirs: ObjectId, msg: &[u8]) -> Result<()> {
@@ -177,9 +180,63 @@ fn begin(repo: &Repository, theirs: ObjectId, msg: &[u8]) -> Result<()> {
     Ok(())
 }
 
+const STATE: [&str; 4] = ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"];
+
+/// Avoid following unexpected links or losing an autostash we cannot apply.
+pub(crate) fn check_cleanup(repo: &Repository) -> Result<()> {
+    if repo
+        .git_dir()
+        .join("MERGE_AUTOSTASH")
+        .symlink_metadata()
+        .is_ok()
+    {
+        return Err(Error::Unsupported("merge autostash"));
+    }
+    repo.check_lock("index")?;
+    repo.check_lock("HEAD")?;
+    for name in STATE {
+        repo.check_lock(name)?;
+        let path = repo.git_dir().join(name);
+        match path.symlink_metadata() {
+            Ok(meta) if !meta.is_file() => return Err(Error::Unsupported("non-file merge state")),
+            Ok(_) => (),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => (),
+            Err(err) => return Err(Error::at(&path)(err)),
+        }
+    }
+    Ok(())
+}
+
+fn require_pending(repo: &Repository) -> Result<()> {
+    check_cleanup(repo)?;
+    let target = pending(repo)?.ok_or(Error::NoMerge)?;
+    repo.read_commit(&target)?;
+    repo.head_commit()?.ok_or(Error::NoCommits)?;
+    Ok(())
+}
+
+/// HEAD has not moved during a conflict. This also recovers older merges
+/// which did not record ORIG_HEAD.
+pub fn abort(repo: &Repository) -> Result<()> {
+    require_pending(repo)?;
+    crate::reset::abort(repo)
+}
+
+pub(crate) fn saved_message(repo: &Repository) -> Result<String> {
+    require_pending(repo)?;
+    Index::load(repo)?.ensure_resolved()?;
+    let path = repo.git_dir().join("MERGE_MSG");
+    let text = fs::read_to_string(&path).map_err(Error::at(&path))?;
+    Ok(text
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
 pub(crate) fn finish(repo: &Repository) -> Result<()> {
     // Git also creates MERGE_MODE and AUTO_MERGE when it starts the merge.
-    for name in ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"] {
+    for name in STATE {
         let path = repo.git_dir().join(name);
         match fs::remove_file(&path) {
             Ok(()) => (),

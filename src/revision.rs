@@ -70,7 +70,7 @@ fn resolve_with(repo: &Repository, spec: &str, want_commit: bool) -> Result<Obje
 fn parse_steps(mut text: &str) -> Option<Vec<Step>> {
     let mut steps = Vec::new();
     while let Some(marker) = text.chars().next() {
-        text = &text[1..]; // `^` and `~` are one byte
+        text = &text[marker.len_utf8()..];
         let digits = text.bytes().take_while(u8::is_ascii_digit).count();
         let number = if digits == 0 {
             1
@@ -99,6 +99,9 @@ fn resolve_base(repo: &Repository, name: &str) -> Result<Option<ObjectId>> {
     }
     if name == "HEAD" {
         return repo.head_commit();
+    }
+    if name == "ORIG_HEAD" {
+        return repo.read_pseudoref("ORIG_HEAD");
     }
     for candidate in [
         name.to_owned(),

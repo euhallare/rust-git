@@ -120,6 +120,11 @@ impl Index {
         self.entries.is_empty()
     }
 
+    /// All tracked paths, including unmerged ones, once per path.
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &[u8]> {
+        self.entries.keys().map(Vec::as_slice)
+    }
+
     /// Stage zero entries in path order.
     pub fn iter(&self) -> impl Iterator<Item = (&[u8], &IndexEntry)> {
         self.entries.iter().filter_map(|(path, entry)| match entry {
@@ -179,7 +184,9 @@ impl Index {
     /// a file replaces any entries below it, and a new path below an existing
     /// file replaces that file.
     pub fn insert(&mut self, path: Vec<u8>, entry: IndexEntry) {
-        self.remove_dir(&path);
+        if self.contains_dir(&path) {
+            self.remove_dir(&path);
+        }
         let slashes: Vec<usize> = path
             .iter()
             .enumerate()

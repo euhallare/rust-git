@@ -16,6 +16,7 @@ pub mod merge;
 pub mod object;
 pub mod patch;
 pub mod repo;
+mod reset;
 pub mod revision;
 pub mod status;
 pub mod tree;
@@ -78,7 +79,10 @@ pub fn run(cli: Cli) -> Result<()> {
                 name_only,
             },
         ),
-        Command::Commit { messages } => run_commit(&messages),
+        Command::Commit { messages } => {
+            let repo = Repository::discover(Path::new("."))?;
+            run_commit(&repo, &messages.join("\n\n"))
+        }
         Command::Log {
             oneline,
             max_count,
@@ -96,11 +100,44 @@ pub fn run(cli: Cli) -> Result<()> {
             revs,
         } => run_rev_parse(short, abbrev_ref, &revs),
         Command::MergeBase { all, a, b } => run_merge_base(all, &a, &b),
+        Command::Reset {
+            soft,
+            hard,
+            args,
+            paths,
+            ..
+        } => {
+            let repo = Repository::discover(Path::new("."))?;
+            let mode = if soft {
+                reset::Mode::Soft
+            } else if hard {
+                reset::Mode::Hard
+            } else {
+                reset::Mode::Mixed
+            };
+            reset::run(&repo, mode, &args, paths.as_deref())
+        }
         Command::Merge {
+            abort,
+            resume,
             no_ff,
             message,
             target,
-        } => run_merge(&target, no_ff, message.as_deref()),
+        } => {
+            let repo = Repository::discover(Path::new("."))?;
+            if abort {
+                merge::abort(&repo)
+            } else if resume {
+                run_commit(&repo, &merge::saved_message(&repo)?)
+            } else {
+                run_merge(
+                    &repo,
+                    target.as_deref().ok_or(Error::Usage("merge <target>"))?,
+                    no_ff,
+                    message.as_deref(),
+                )
+            }
+        }
         Command::Add { paths } => add(&paths),
         Command::Status { .. } => run_status(),
         Command::Diff {
@@ -239,23 +276,22 @@ fn write_entry<W: Write>(
 }
 
 /// `commit -m <msg>...`: commit the index, write a commit, advance HEAD.
-fn run_commit(messages: &[String]) -> Result<()> {
-    let repo = Repository::discover(Path::new("."))?;
-
+fn run_commit(repo: &Repository, text: &str) -> Result<()> {
     // Validate everything cheap *before* writing any objects.
-    let message = commit::clean_message(&messages.join("\n\n")).ok_or(Error::EmptyMessage)?;
+    let message = commit::clean_message(text).ok_or(Error::EmptyMessage)?;
     let config = Config::load(repo.git_dir())?;
     let author = identity::resolve(Role::Author, &config)?;
     let committer = identity::resolve(Role::Committer, &config)?;
 
     let head = repo.head()?;
     let parent = repo.head_commit()?;
-    let second_parent = merge::pending(&repo)?;
+    let second_parent = merge::pending(repo)?;
     if let Some(id) = second_parent {
         parent.ok_or(Error::NoCommits)?;
         repo.read_commit(&id)?;
+        merge::check_cleanup(repo)?;
     }
-    let tree = Index::load(&repo)?.write_tree(&repo)?;
+    let tree = Index::load(repo)?.write_tree(repo)?;
 
     let previous_tree = match &parent {
         Some(id) => repo.read_commit(id)?.tree,
@@ -275,7 +311,7 @@ fn run_commit(messages: &[String]) -> Result<()> {
     let id = repo.write_object(ObjectKind::Commit, &new_commit.encode())?;
     repo.update_head(&id)?;
     if second_parent.is_some() {
-        merge::finish(&repo)?;
+        merge::finish(repo)?;
     }
 
     let location = match &head {
@@ -470,9 +506,8 @@ fn run_merge_base(all: bool, a: &str, b: &str) -> Result<()> {
 }
 
 /// `merge [--no-ff] [-m <msg>] <target>`
-fn run_merge(target: &str, no_ff: bool, message: Option<&str>) -> Result<()> {
-    let repo = Repository::discover(Path::new("."))?;
-    match merge::merge(&repo, target, no_ff, message)? {
+fn run_merge(repo: &Repository, target: &str, no_ff: bool, message: Option<&str>) -> Result<()> {
+    match merge::merge(repo, target, no_ff, message)? {
         merge::Outcome::UpToDate => println!("Already up to date."),
         merge::Outcome::FastForward { from, to } => {
             if let Some(from) = from {

@@ -613,6 +613,11 @@ fn fast_forwardable() -> TempDir {
 fn assert_same_result(ours: &Path, theirs: &Path) {
     assert_eq!(head(ours), head(theirs), "HEAD differs");
     assert_eq!(
+        fs::read(ours.join(".git/ORIG_HEAD")).ok(),
+        fs::read(theirs.join(".git/ORIG_HEAD")).ok(),
+        "ORIG_HEAD differs"
+    );
+    assert_eq!(
         ok_stdout(&git(&["ls-files", "-s"], ours)),
         ok_stdout(&git(&["ls-files", "-s"], theirs)),
         "index differs"
@@ -739,6 +744,10 @@ fn merging_something_already_included_does_nothing() {
             stdout(&out)
         );
         assert_eq!(head(ours.path()), before);
+        assert_eq!(
+            ok_stdout(&mini_git(&["rev-parse", "ORIG_HEAD"], ours.path())),
+            before
+        );
     }
     // --no-ff doesn't create an empty merge either.
     ok_stdout(&mini_git(&["merge", "--no-ff", "feature"], ours.path()));

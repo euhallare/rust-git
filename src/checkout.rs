@@ -284,7 +284,7 @@ fn flatten(repo: &Repository, tree: &ObjectId, prefix: &[u8], out: &mut Snapshot
 
 /// Deletes a tracked file, then removes parent directories that became empty
 /// (Git does not leave empty directories behind). The work tree itself stays.
-fn remove_tracked(work_tree: &Path, abs: &Path) -> Result<()> {
+pub(crate) fn remove_tracked(work_tree: &Path, abs: &Path) -> Result<()> {
     match fs::remove_file(abs) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -301,7 +301,12 @@ fn remove_tracked(work_tree: &Path, abs: &Path) -> Result<()> {
 }
 
 /// Creates one file or symlink from a blob and returns its fresh stat data.
-fn write_entry(repo: &Repository, abs: &Path, mode: EntryMode, id: &ObjectId) -> Result<Stat> {
+pub(crate) fn write_entry(
+    repo: &Repository,
+    abs: &Path,
+    mode: EntryMode,
+    id: &ObjectId,
+) -> Result<Stat> {
     let object = repo.read_object(id)?;
     if object.kind != ObjectKind::Blob {
         return Err(Error::NotABlob(*id));

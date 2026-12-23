@@ -133,6 +133,15 @@ pub enum Error {
     #[error("cannot delete the branch {0:?}: it is checked out")]
     BranchCheckedOut(String),
 
+    #[error("no merge in progress (MERGE_HEAD missing)")]
+    NoMerge,
+
+    #[error("reset would overwrite local work or an unsafe path: {0:?}")]
+    ResetConflict(PathBuf),
+
+    #[error("{0:?} is both a revision and a path; use -- to disambiguate")]
+    AmbiguousPath(PathBuf),
+
     #[error("unmerged paths remain; resolve them and use add first")]
     Unmerged,
 
