@@ -28,9 +28,43 @@ pub struct ReplayArgs {
     pub abort: bool,
 }
 
+/// Save or restore tracked work.
+#[derive(Debug, Subcommand)]
+pub enum StashCommand {
+    /// Save tracked edits and restore HEAD
+    Push {
+        /// Describe the saved work
+        #[arg(short = 'm', long)]
+        message: Option<String>,
+    },
+    /// List entries, newest first
+    List,
+    /// Restore an entry and keep it in the stack
+    Apply(StashApply),
+    /// Drop an entry after restoring it successfully
+    Pop(StashApply),
+    /// Remove one saved entry
+    Drop { entry: Option<String> },
+}
+
+#[derive(Debug, clap::Args)]
+pub struct StashApply {
+    /// Restore the saved staged changes too
+    #[arg(long)]
+    pub index: bool,
+    /// Entry number or stash@{N} (default 0)
+    pub entry: Option<String>,
+}
+
 /// Supported subcommands (one more per milestone).
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Save tracked edits or restore a stash (defaults to push)
+    Stash {
+        #[command(subcommand)]
+        command: Option<StashCommand>,
+    },
+
     /// Apply one commit's change to the current HEAD
     CherryPick(ReplayArgs),
     /// Undo one commit's change in a new commit
