@@ -25,6 +25,11 @@ Built as a learning project: no Git libraries, only `sha1`, `flate2` and `hex` f
 | `branch [-d\|-D\|-m] [name [start]]` | List, create, delete (with merged check) and rename branches |
 | `reflog [show] [-n N] [ref]` | Show recent updates to HEAD or a local branch |
 | `rev-parse [--short\|--abbrev-ref] <rev>...` | Resolve `HEAD@{1}`, `HEAD~2`, `main^2`, tags and abbreviated ids |
+| `stash` / `stash push [-m message]` | Save staged and unstaged changes to tracked files, then restore HEAD’s files |
+| `stash list` | List saved entries, newest first |
+| `stash apply [--index] [entry]` | Restore saved work and keep the entry |
+| `stash pop [--index] [entry]` | Restore saved work and remove the entry on success |
+| `stash drop [entry]` | Remove one entry from the stack |
 | `cherry-pick <rev>` | Apply one commit’s change and preserve its author |
 | `revert <rev>` | Record the inverse change in a new commit |
 | `cherry-pick --continue` / `cherry-pick --abort` | Finish or abandon a stopped cherry-pick |
@@ -107,6 +112,34 @@ files and undoes clean merge changes while preserving unrelated unstaged
 edits. Save any resolutions you want to keep first. If you edit a staged
 resolution again, abort can refuse to overwrite it. Another merge or checkout
 is blocked while the merge is pending.
+
+## Stashing work
+
+Use `mini-git stash` to put tracked edits aside before switching branches.
+To name the entry and later restore the original split between staged and
+unstaged changes, run
+
+```sh
+mini-git stash push -m "draft parser"
+mini-git stash list
+mini-git stash pop --index
+```
+
+Apply, pop and drop default to the newest entry. To inspect older work
+while keeping it saved, use `mini-git stash apply 'stash@{1}'` or
+`mini-git stash apply 1`. Entry numbers change after a push or drop.
+Plain apply and pop leave edits to existing files unstaged and stage
+newly introduced files. If `--index` cannot restore the saved index,
+save any local staged work first or retry without the flag.
+
+If a pop conflicts, the entry stays on the stack. Inspect `mini-git status`,
+resolve the conflicts with `add` or `rm`, and verify the result. There is
+no continue step. Check `stash list` before dropping the saved entry.
+
+Push requires an existing HEAD. Untracked and ignored files stay in place.
+Apply and pop support ordinary two-parent Git stashes. Entries created
+with an extra parent for untracked files require Git to restore them.
+Finish any pending merge, cherry-pick or revert before pushing or applying.
 
 ## Cherry-pick and revert
 
@@ -206,6 +239,7 @@ Every feature is tested differentially against the real `git` binary:
 - **Revisions, branches and merges:** `rev-parse` agrees with git on ~55 spellings (suffix chains, tags, nested branch names, ambiguous abbreviations); `merge` runs side by side with git on identical copies of a repository and must produce the same commit ids, index and work tree; merge bases and ancestry are checked against git on random commit graphs, including criss-crosses.
 - **Three-way merges:** `cargo test --test three_way_merge` compares merged files, conflict markers, index stages, porcelain status, and resolved commits with Git. It also checks that refused merges preserve local work.
 - **Cherry-pick and revert:** `cargo test --test replay` compares commit bytes, conflict stages, working files and reflogs with Git. Both tools can continue the other’s single-commit conflicts.
+- **Stash:** `cargo test --test stash` compares stash commits, reflogs, selectors and restored files with Git. It also checks conflicts, lock failures and unsafe paths.
 - **Reflogs:** `cargo test --test reflog` compares log bytes, displayed entries and recovery operations against Git. It also tests corrupt records and lock failures.
 - **Reset and recovery:** `cargo test --test reset --test three_way_merge` compares refs, index stages, working files, and recovered merge commits with Git in temporary repositories.
 - **Restore and removal:** `cargo test --test restore --test rm` checks file bytes, modes, symlink targets, index stages, conflict handling, and refusal cases against disposable Git repositories.
