@@ -25,6 +25,10 @@ Built as a learning project: no Git libraries, only `sha1`, `flate2` and `hex` f
 | `branch [-d\|-D\|-m] [name [start]]` | List, create, delete (with merged check) and rename branches |
 | `reflog [show] [-n N] [ref]` | Show recent updates to HEAD or a local branch |
 | `rev-parse [--short\|--abbrev-ref] <rev>...` | Resolve `HEAD@{1}`, `HEAD~2`, `main^2`, tags and abbreviated ids |
+| `cherry-pick <rev>` | Apply one commit’s change and preserve its author |
+| `revert <rev>` | Record the inverse change in a new commit |
+| `cherry-pick --continue` / `cherry-pick --abort` | Finish or abandon a stopped cherry-pick |
+| `revert --continue` / `revert --abort` | Finish or abandon a stopped revert |
 | `merge-base [--all] <a> <b>` | Best common ancestor(s), including criss-cross histories |
 | `merge [--no-ff] [-m msg] <rev>` | Fast-forward, force a merge commit, or three-way merge diverged histories |
 | `merge --abort` / `merge --continue` | Abandon a conflicted merge or commit its resolution with the saved message |
@@ -104,6 +108,42 @@ edits. Save any resolutions you want to keep first. If you edit a staged
 resolution again, abort can refuse to overwrite it. Another merge or checkout
 is blocked while the merge is pending.
 
+## Cherry-pick and revert
+
+Start with an existing HEAD and no staged changes. For example, if the tip
+of `topic` fixes a bug, apply just that fix to the current branch with
+
+```sh
+mini-git cherry-pick topic
+```
+
+To undo the latest commit while keeping its history, run
+
+```sh
+mini-git revert HEAD
+```
+
+Both commands create a commit with the previous HEAD as its only parent.
+Cherry-pick preserves the original author and date. Revert uses the current
+author and names the reverted commit in the message. Both accept one root
+or single-parent commit, including a revision like `'main@{1}'`. Merge
+commits, ranges, multi-commit sequences and `--no-commit` are unsupported.
+
+On a conflict, HEAD stays put and clean changes are staged. Inspect
+`mini-git status`, edit the affected files and stage each resolution with
+`mini-git add <file>` or `mini-git rm <file>`. Then use the matching
+`--continue` command to commit the staged result with the saved message.
+Use `mini-git commit -m "message"` to supply your own message instead.
+
+Use the matching `--abort` command to discard the operation’s changes,
+including staged resolutions. It preserves unrelated unstaged edits and
+can refuse if you edit a staged resolution again. A path reset keeps the
+operation pending. A successful whole reset ends it.
+
+An empty cherry-pick stops for recovery. Use `mini-git cherry-pick --abort`
+to leave it, or stage a change and continue. An empty revert exits without
+starting a pending operation.
+
 ## Reset
 
 | Command | Current tip | Index | Working files |
@@ -165,6 +205,7 @@ Every feature is tested differentially against the real `git` binary:
 - **Output parity:** `log`, `ls-tree`, `status` and `diff` output is byte-identical to git's (`diff` is compared with `git diff --no-indent-heuristic`, including thousands of randomized edits; `MINI_GIT_FUZZ_ROUNDS=5000 cargo test --release --test diff` runs it harder).
 - **Revisions, branches and merges:** `rev-parse` agrees with git on ~55 spellings (suffix chains, tags, nested branch names, ambiguous abbreviations); `merge` runs side by side with git on identical copies of a repository and must produce the same commit ids, index and work tree; merge bases and ancestry are checked against git on random commit graphs, including criss-crosses.
 - **Three-way merges:** `cargo test --test three_way_merge` compares merged files, conflict markers, index stages, porcelain status, and resolved commits with Git. It also checks that refused merges preserve local work.
+- **Cherry-pick and revert:** `cargo test --test replay` compares commit bytes, conflict stages, working files and reflogs with Git. Both tools can continue the other’s single-commit conflicts.
 - **Reflogs:** `cargo test --test reflog` compares log bytes, displayed entries and recovery operations against Git. It also tests corrupt records and lock failures.
 - **Reset and recovery:** `cargo test --test reset --test three_way_merge` compares refs, index stages, working files, and recovered merge commits with Git in temporary repositories.
 - **Restore and removal:** `cargo test --test restore --test rm` checks file bytes, modes, symlink targets, index stages, conflict handling, and refusal cases against disposable Git repositories.
@@ -195,7 +236,7 @@ worktree.rs  index.rs      checkout.rs    history.rs
   SHA-1)          entries)     message cleanup)
 ```
 
-`status.rs` (three-way comparison) and `ignore.rs` (`.gitignore` patterns) sit beside `worktree.rs`. `revision.rs` parses revisions, `branch.rs` manages `refs/heads`, and `merge.rs` joins histories (`history.rs` supplies merge bases). `merge/three_way.rs` compares paths and modes. `merge/content.rs` aligns lines using histogram diff with a Myers fallback, then refines overlapping edits into conflict regions. `diff.rs` is a pure line-diff library (Myers with Git's pre- and post-processing) and `patch.rs` turns repository state into `git diff` output. `date.rs`, `config.rs` and `identity.rs` are small leaf modules (timestamps, config reading, author resolution).
+`status.rs` (three-way comparison) and `ignore.rs` (`.gitignore` patterns) sit beside `worktree.rs`. `revision.rs` parses revisions, `branch.rs` manages `refs/heads`, and `merge.rs` joins histories (`history.rs` supplies merge bases). `replay.rs` applies or reverses one commit using the same planner. `merge/three_way.rs` compares paths and modes. `merge/content.rs` aligns lines using histogram diff with a Myers fallback, then refines overlapping edits into conflict regions. `diff.rs` is a pure line-diff library (Myers with Git's pre- and post-processing) and `patch.rs` turns repository state into `git diff` output. `date.rs`, `config.rs` and `identity.rs` are small leaf modules (timestamps, config reading, author resolution).
 
 ## Interesting details
 

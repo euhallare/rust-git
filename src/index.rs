@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 
 use sha1::{Digest, Sha1};
@@ -98,11 +98,27 @@ impl Index {
     /// Loads `.git/index`; a missing file is an empty index.
     pub fn load(repo: &Repository) -> Result<Self> {
         let path = repo.git_dir().join("index");
-        match fs::read(&path) {
-            Ok(data) => Self::parse(&data),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(Error::at(&path)(e)),
+        let mut file = match fs::File::open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(Error::at(&path)(e)),
+        };
+        let meta = file.metadata().map_err(Error::at(&path))?;
+        let mut data = Vec::new();
+        file.read_to_end(&mut data).map_err(Error::at(&path))?;
+        let mut index = Self::parse(&data)?;
+        // Rewriting the index advances its timestamp. An untouched file
+        // edited in the same clock tick as the old index can still have
+        // identical size and stat data. Force Git to recheck such entries.
+        let written = (meta.mtime() as u32, meta.mtime_nsec() as u32);
+        for entry in index.entries.values_mut() {
+            if let Entry::Resolved(entry) = entry
+                && (entry.stat.mtime_secs, entry.stat.mtime_nanos) >= written
+            {
+                entry.stat = Stat::default();
+            }
         }
+        Ok(index)
     }
 
     /// Writes `.git/index` atomically (lock file + rename).

@@ -16,6 +16,7 @@ pub mod merge;
 pub mod object;
 pub mod patch;
 mod reflog;
+mod replay;
 pub mod repo;
 mod reset;
 mod restore;
@@ -82,6 +83,8 @@ pub fn run(cli: Cli) -> Result<()> {
                 name_only,
             },
         ),
+        Command::CherryPick(args) => replay::run(replay::Kind::Pick, args),
+        Command::Revert(args) => replay::run(replay::Kind::Revert, args),
         Command::Commit { messages } => {
             let repo = Repository::discover(Path::new("."))?;
             run_commit(&repo, &messages.join("\n\n"))
@@ -310,7 +313,11 @@ fn run_commit(repo: &Repository, text: &str) -> Result<()> {
     // Validate everything cheap *before* writing any objects.
     let message = commit::clean_message(text).ok_or(Error::EmptyMessage)?;
     let config = Config::load(repo.git_dir())?;
-    let author = identity::resolve(Role::Author, &config)?;
+    let replay = replay::pending(repo)?;
+    let author = match replay {
+        Some(state) => state.author(repo, &config)?,
+        None => identity::resolve(Role::Author, &config)?,
+    };
     let committer = identity::resolve(Role::Committer, &config)?;
 
     let head = repo.head()?;
@@ -321,7 +328,16 @@ fn run_commit(repo: &Repository, text: &str) -> Result<()> {
         repo.read_commit(&id)?;
         merge::check_cleanup(repo)?;
     }
-    let tree = Index::load(repo)?.write_tree(repo)?;
+    let index = Index::load(repo)?;
+    if replay.is_some() {
+        index.ensure_resolved()?;
+        for (_, entry) in index.iter() {
+            if entry.mode != EntryMode::Submodule {
+                checkout::validate_blob(repo, entry.mode, entry.id)?;
+            }
+        }
+    }
+    let tree = index.write_tree(repo)?;
 
     let previous_tree = match &parent {
         Some(id) => repo.read_commit(id)?.tree,
@@ -341,6 +357,7 @@ fn run_commit(repo: &Repository, text: &str) -> Result<()> {
     let id = repo.write_object(ObjectKind::Commit, &new_commit.encode())?;
     let action = match new_commit.parents.len() {
         0 => "commit (initial)",
+        1 if replay.is_some_and(|state| state.kind == replay::Kind::Pick) => "commit (cherry-pick)",
         1 => "commit",
         _ => "commit (merge)",
     };
@@ -350,8 +367,17 @@ fn run_commit(repo: &Repository, text: &str) -> Result<()> {
     if second_parent.is_some() {
         merge::finish(repo)?;
     }
+    if let Some(state) = replay {
+        state.kind.finish(repo)?;
+    }
 
-    let location = match &head {
+    print_commit(&head, id, &new_commit);
+    Ok(())
+}
+
+fn print_commit(head: &Head, id: ObjectId, new_commit: &Commit) {
+    let subject = new_commit.message.lines().next().unwrap_or("");
+    let location = match head {
         Head::Branch(name) => name.strip_prefix("refs/heads/").unwrap_or(name.as_str()),
         Head::Detached(_) => "detached HEAD",
     };
@@ -361,7 +387,6 @@ fn run_commit(repo: &Repository, text: &str) -> Result<()> {
         ""
     };
     println!("[{location}{root_marker} {}] {subject}", id.short());
-    Ok(())
 }
 
 /// `log [--oneline] [-n <n>] [<rev>]`: history from `rev` (default `HEAD`).

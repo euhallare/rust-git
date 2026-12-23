@@ -7,10 +7,10 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use crate::checkout::{self, Snapshot};
+use crate::checkout::{self, Snapshot, validate_blob};
 use crate::error::{Error, Result};
 use crate::index::Index;
-use crate::object::{ObjectId, ObjectKind};
+use crate::object::ObjectKind;
 use crate::repo::{LockedWrite, Repository};
 use crate::tree::EntryMode;
 use crate::{revision, worktree};
@@ -87,20 +87,6 @@ pub(crate) fn run(
     }
     if let Some(lock) = lock {
         lock.commit()?;
-    }
-    Ok(())
-}
-
-fn validate_blob(repo: &Repository, mode: EntryMode, id: ObjectId) -> Result<()> {
-    if mode == EntryMode::Submodule {
-        return Err(Error::Unsupported("restoring submodules"));
-    }
-    let obj = repo.read_object(&id)?;
-    if obj.kind != ObjectKind::Blob {
-        return Err(Error::NotABlob(id));
-    }
-    if mode == EntryMode::Symlink && (obj.content.is_empty() || obj.content.contains(&0)) {
-        return Err(Error::Unsupported("invalid symlink target"));
     }
     Ok(())
 }

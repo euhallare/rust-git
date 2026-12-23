@@ -14,9 +14,28 @@ pub struct Cli {
     pub command: Command,
 }
 
+/// A single commit or a recovery action for the current operation.
+#[derive(Debug, clap::Args)]
+#[group(required = true, multiple = false)]
+pub struct ReplayArgs {
+    /// Commit whose change to apply or undo
+    pub revision: Option<String>,
+    /// Commit the staged resolution
+    #[arg(long = "continue")]
+    pub resume: bool,
+    /// Restore the starting state
+    #[arg(long)]
+    pub abort: bool,
+}
+
 /// Supported subcommands (one more per milestone).
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Apply one commit's change to the current HEAD
+    CherryPick(ReplayArgs),
+    /// Undo one commit's change in a new commit
+    Revert(ReplayArgs),
+
     /// Display local ref updates, newest first
     Reflog {
         #[arg(short = 'n', long)]

@@ -120,13 +120,13 @@ fn reset_paths(
     index.save(repo)
 }
 
-pub(crate) fn abort(repo: &Repository) -> Result<()> {
+pub(crate) fn abort(repo: &Repository, spec: &str) -> Result<()> {
     whole(
         repo,
         Index::load(repo)?,
         repo.head_commit()?,
         Mode::Abort,
-        "HEAD",
+        spec,
     )
 }
 
@@ -139,6 +139,7 @@ fn whole(
 ) -> Result<()> {
     let old = repo.head_commit()?;
     let pending = merge::pending(repo)?.is_some();
+    let replay = crate::replay::pending(repo)?;
     if mode == Mode::Soft {
         if pending {
             return Err(Error::MergeInProgress);
@@ -147,6 +148,8 @@ fn whole(
     }
     if pending {
         merge::check_cleanup(repo)?;
+    } else if let Some(state) = replay {
+        state.kind.check_state(repo)?;
     } else {
         repo.check_lock("HEAD")?;
     }
@@ -192,6 +195,9 @@ fn whole(
     }
     if pending {
         merge::finish(repo)?;
+    }
+    if let Some(state) = replay {
+        state.kind.finish(repo)?;
     }
     Ok(())
 }

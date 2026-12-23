@@ -164,7 +164,21 @@ pub enum Error {
     #[error("a merge is already in progress; resolve it and commit first")]
     MergeInProgress,
 
-    #[error("commit staged changes before merging diverged branches")]
+    #[error("a {0} is in progress; use {0} --continue or {0} --abort")]
+    ReplayInProgress(&'static str),
+
+    #[error("no {0} in progress")]
+    NoReplay(&'static str),
+
+    #[error("{0} conflicts in:\n\t{paths}\nresolve with add or rm, then run {0} --continue or {0} --abort", paths=.1.join("\n\t"))]
+    ReplayConflicts(&'static str, Vec<String>),
+
+    #[error(
+        "empty cherry-pick; stage changes and run cherry-pick --continue or cherry-pick --abort"
+    )]
+    EmptyPick,
+
+    #[error("commit staged changes before starting this operation")]
     StagedChanges,
 
     #[error("merge conflicts in:\n\t{}\nresolve conflicts, then use add and commit -m", .0.join("\n\t"))]

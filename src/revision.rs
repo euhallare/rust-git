@@ -104,8 +104,8 @@ fn resolve_base(repo: &Repository, name: &str) -> Result<Option<ObjectId>> {
     if name == "HEAD" {
         return repo.head_commit();
     }
-    if name == "ORIG_HEAD" {
-        return repo.read_pseudoref("ORIG_HEAD");
+    if matches!(name, "ORIG_HEAD" | "CHERRY_PICK_HEAD" | "REVERT_HEAD") {
+        return repo.read_pseudoref(name);
     }
     for candidate in [
         name.to_owned(),

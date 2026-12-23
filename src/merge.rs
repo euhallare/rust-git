@@ -107,29 +107,12 @@ fn merge_inner(
     };
 
     let current = checkout::snapshot_of_commit(repo, &ours)?;
-    if !index
-        .iter()
-        .map(|(p, e)| (p, (e.mode, e.id)))
-        .eq(current.iter().map(|(p, e)| (p.as_slice(), *e)))
-    {
-        return Err(Error::StagedChanges);
-    }
     let ancestor = checkout::snapshot_of_commit(repo, &base)?;
     let target = checkout::snapshot_of_commit(repo, &theirs)?;
-    let plan = three_way::plan(repo, &ancestor, &current, &target, spec)?;
-    let update =
-        checkout::Update::prepare(repo, &current, plan.files, index, Some(plan.conflicts))?;
+    let update = prepare_change(repo, index, &ancestor, &current, &target, spec)?;
     repo.check_lock("index")?;
     if update.index.conflicts().next().is_some() {
-        let mut msg = text.into_bytes();
-        msg.extend_from_slice(b"\n# Conflicts:\n");
-        let mut paths = Vec::new();
-        for (path, _) in update.index.conflicts() {
-            msg.extend_from_slice(b"#\t");
-            msg.extend_from_slice(&crate::status::quote_path_with(path, false));
-            msg.push(b'\n');
-            paths.push(String::from_utf8_lossy(path).into_owned());
-        }
+        let (msg, paths) = conflict_message(text, &update.index);
         begin(repo, theirs, &msg)?;
         if let Err(err) = update.apply(repo, &current) {
             finish(repo)?;
@@ -151,6 +134,39 @@ fn merge_inner(
     update.apply(repo, &current)?;
     tip.commit()?;
     Ok(Outcome::MergeCommit(id))
+}
+
+/// Merge an explicit change onto the current snapshot without choosing ancestry.
+pub(crate) fn prepare_change(
+    repo: &Repository,
+    index: Index,
+    ancestor: &checkout::Snapshot,
+    current: &checkout::Snapshot,
+    target: &checkout::Snapshot,
+    label: &str,
+) -> Result<checkout::Update> {
+    if !index
+        .iter()
+        .map(|(p, e)| (p, (e.mode, e.id)))
+        .eq(current.iter().map(|(p, e)| (p.as_slice(), *e)))
+    {
+        return Err(Error::StagedChanges);
+    }
+    let plan = three_way::plan(repo, ancestor, current, target, label)?;
+    checkout::Update::prepare(repo, current, plan.files, index, Some(plan.conflicts))
+}
+
+pub(crate) fn conflict_message(text: String, index: &Index) -> (Vec<u8>, Vec<String>) {
+    let mut msg = text.into_bytes();
+    msg.extend_from_slice(b"\n# Conflicts:\n");
+    let mut paths = Vec::new();
+    for (path, _) in index.conflicts() {
+        msg.extend_from_slice(b"#\t");
+        msg.extend_from_slice(&crate::status::quote_path_with(path, false));
+        msg.push(b'\n');
+        paths.push(String::from_utf8_lossy(path).into_owned());
+    }
+    (msg, paths)
 }
 
 fn write_commit(
@@ -175,6 +191,9 @@ pub(crate) fn ensure_idle(repo: &Repository) -> Result<Index> {
     if pending(repo)?.is_some() {
         return Err(Error::MergeInProgress);
     }
+    if let Some(state) = crate::replay::pending(repo)? {
+        return Err(Error::ReplayInProgress(state.kind.name()));
+    }
     let index = Index::load(repo)?;
     index.ensure_resolved()?;
     Ok(index)
@@ -198,6 +217,10 @@ const STATE: [&str; 4] = ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"]
 
 /// Avoid following unexpected links or losing an autostash we cannot apply.
 pub(crate) fn check_cleanup(repo: &Repository) -> Result<()> {
+    check_state(repo, &STATE)
+}
+
+pub(crate) fn check_state(repo: &Repository, files: &[&str]) -> Result<()> {
     if repo
         .git_dir()
         .join("MERGE_AUTOSTASH")
@@ -208,7 +231,7 @@ pub(crate) fn check_cleanup(repo: &Repository) -> Result<()> {
     }
     repo.check_lock("index")?;
     repo.check_lock("HEAD")?;
-    for name in STATE {
+    for &name in files {
         repo.check_lock(name)?;
         let path = repo.git_dir().join(name);
         match path.symlink_metadata() {
@@ -222,6 +245,7 @@ pub(crate) fn check_cleanup(repo: &Repository) -> Result<()> {
 }
 
 fn require_pending(repo: &Repository) -> Result<()> {
+    crate::replay::pending(repo)?;
     check_cleanup(repo)?;
     let target = pending(repo)?.ok_or(Error::NoMerge)?;
     repo.read_commit(&target)?;
@@ -233,12 +257,16 @@ fn require_pending(repo: &Repository) -> Result<()> {
 /// which did not record ORIG_HEAD.
 pub fn abort(repo: &Repository) -> Result<()> {
     require_pending(repo)?;
-    crate::reset::abort(repo)
+    crate::reset::abort(repo, "HEAD")
 }
 
 pub(crate) fn saved_message(repo: &Repository) -> Result<String> {
     require_pending(repo)?;
     Index::load(repo)?.ensure_resolved()?;
+    read_message(repo)
+}
+
+pub(crate) fn read_message(repo: &Repository) -> Result<String> {
     let path = repo.git_dir().join("MERGE_MSG");
     let text = fs::read_to_string(&path).map_err(Error::at(&path))?;
     Ok(text
@@ -250,7 +278,11 @@ pub(crate) fn saved_message(repo: &Repository) -> Result<String> {
 
 pub(crate) fn finish(repo: &Repository) -> Result<()> {
     // Git also creates MERGE_MODE and AUTO_MERGE when it starts the merge.
-    for name in STATE {
+    remove_state(repo, &STATE)
+}
+
+pub(crate) fn remove_state(repo: &Repository, files: &[&str]) -> Result<()> {
+    for &name in files {
         let path = repo.git_dir().join(name);
         match fs::remove_file(&path) {
             Ok(()) => (),
