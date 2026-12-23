@@ -15,6 +15,7 @@ pub mod index;
 pub mod merge;
 pub mod object;
 pub mod patch;
+mod rebase;
 mod reflog;
 mod replay;
 pub mod repo;
@@ -46,7 +47,45 @@ use tree::{EntryMode, TreeEntry};
 
 /// Executes a parsed command line.
 pub fn run(cli: Cli) -> Result<()> {
+    if matches!(
+        &cli.command,
+        Command::Commit { .. }
+            | Command::Checkout { .. }
+            | Command::Merge { .. }
+            | Command::CherryPick(_)
+            | Command::Revert(_)
+            | Command::Reset { .. }
+            | Command::Stash {
+                command: None
+                    | Some(
+                        cli::StashCommand::Push { .. }
+                            | cli::StashCommand::Pop(_)
+                            | cli::StashCommand::Apply(_)
+                    )
+            }
+            | Command::Branch { rename: true, .. }
+            | Command::Branch { delete: true, .. }
+            | Command::Branch {
+                force_delete: true,
+                ..
+            }
+    ) {
+        rebase::ensure_idle(&Repository::discover(Path::new("."))?)?;
+    }
     match cli.command {
+        Command::Rebase {
+            interactive,
+            resume: _,
+            skip,
+            abort,
+            upstream,
+        } => rebase::run(
+            &Repository::discover(Path::new("."))?,
+            upstream.as_deref(),
+            interactive,
+            skip,
+            abort,
+        ),
         Command::Init { path } => {
             let (repo, outcome) = Repository::init(&path)?;
             let verb = match outcome {
