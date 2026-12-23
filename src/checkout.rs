@@ -15,7 +15,7 @@ use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::Path;
 
 use crate::error::{Error, Result};
-use crate::index::{Index, IndexEntry, Stat};
+use crate::index::{Index, IndexEntry, Stages, Stat};
 use crate::object::{ObjectId, ObjectKind};
 use crate::repo::{Head, Repository, validate_ref_name, write_locked};
 use crate::revision;
@@ -61,6 +61,7 @@ pub fn resolve_target(repo: &Repository, name: &str) -> Result<(Head, ObjectId)>
 /// The working tree and index are unchanged. On an unborn branch only `HEAD`
 /// moves, as in Git.
 pub fn create_branch_and_switch(repo: &Repository, name: &str) -> Result<()> {
+    crate::merge::ensure_idle(repo)?;
     let refname = branch_ref(name)?;
     if repo.resolve_ref(&refname)?.is_some() {
         return Err(Error::BranchExists(name.to_owned()));
@@ -74,43 +75,128 @@ pub fn create_branch_and_switch(repo: &Repository, name: &str) -> Result<()> {
 /// Rewrites the working tree and index so they match `target`, then points
 /// `HEAD` at `new_head`.
 pub fn switch(repo: &Repository, new_head: &Head, target: ObjectId) -> Result<()> {
+    let index = crate::merge::ensure_idle(repo)?;
     let current = snapshot_of_head(repo)?;
     let wanted = snapshot_of_commit(repo, &target)?;
-    let mut index = Index::load(repo)?;
-    let work_tree = repo.work_tree();
-
-    // Paths whose (mode, blob) differ between the two commits; sorted and unique.
-    let mut changed: Vec<Vec<u8>> = current
-        .keys()
-        .chain(wanted.keys())
-        .filter(|path| current.get(*path) != wanted.get(*path))
-        .cloned()
-        .collect();
-    changed.sort();
-    changed.dedup();
-
-    // Validate first: nothing on disk changes if any path would lose work.
-    check_for_conflicts(work_tree, &changed, &current, &wanted, &index)?;
-
-    // Remove everything that changes (deletions and files about to be replaced)...
-    for path in &changed {
-        if current.contains_key(path) {
-            remove_tracked(work_tree, &work_tree.join(OsStr::from_bytes(path)))?;
-        }
-        index.remove(path);
-    }
-    // ...then create everything the target has among them.
-    for path in &changed {
-        let Some(&(mode, id)) = wanted.get(path) else {
-            continue;
-        };
-        let abs = work_tree.join(OsStr::from_bytes(path));
-        let stat = write_entry(repo, &abs, mode, &id)?;
-        index.insert(path.clone(), IndexEntry { stat, mode, id });
-    }
-
-    index.save(repo)?;
+    let update = Update::prepare(repo, &current, wanted, index, None)?;
+    update.apply(repo, &current)?;
     set_head(repo, new_head)
+}
+
+/// A preflighted worktree update. A merge can write its tree from the planned
+/// index and validate the commit before touching any working files.
+pub(crate) struct Update {
+    pub index: Index,
+    changed: Vec<Vec<u8>>,
+    wanted: Snapshot,
+}
+
+impl Update {
+    pub fn prepare(
+        repo: &Repository,
+        current: &Snapshot,
+        wanted: Snapshot,
+        mut index: Index,
+        conflicts: Option<BTreeMap<Vec<u8>, Stages>>,
+    ) -> Result<Self> {
+        let mut changed: Vec<Vec<u8>> = current
+            .keys()
+            .chain(wanted.keys())
+            .filter(|path| current.get(*path) != wanted.get(*path))
+            .cloned()
+            .collect();
+        if let Some(stages) = &conflicts {
+            // A conflicted binary or symlink may keep our blob on disk.
+            changed.extend(stages.keys().cloned());
+        }
+        changed.sort();
+        changed.dedup();
+
+        if conflicts.is_some() {
+            for path in &changed {
+                check_merge_path(repo.work_tree(), path)?;
+                if let Some(&(mode, id)) = wanted.get(path) {
+                    let obj = repo.read_object(&id)?;
+                    if obj.kind != ObjectKind::Blob {
+                        return Err(Error::NotABlob(id));
+                    }
+                    if mode == EntryMode::Symlink
+                        && (obj.content.is_empty() || obj.content.contains(&0))
+                    {
+                        return Err(Error::Unsupported("invalid symlink target"));
+                    }
+                }
+            }
+        }
+        check_for_conflicts(repo.work_tree(), &changed, current, &wanted, &index)?;
+        // A conflict that keeps our version needs index stages only.
+        changed.retain(|path| current.get(path) != wanted.get(path));
+        for path in &changed {
+            index.remove(path);
+        }
+        for path in &changed {
+            if let Some(&(mode, id)) = wanted.get(path) {
+                index.insert(
+                    path.clone(),
+                    IndexEntry {
+                        mode,
+                        id,
+                        stat: Stat::default(),
+                    },
+                );
+            }
+        }
+        if let Some(conflicts) = conflicts {
+            for (path, stages) in conflicts {
+                index.set_conflict(path, stages);
+            }
+        }
+        Ok(Self {
+            index,
+            changed,
+            wanted,
+        })
+    }
+
+    pub fn apply(mut self, repo: &Repository, current: &Snapshot) -> Result<()> {
+        let work_tree = repo.work_tree();
+        for path in &self.changed {
+            if current.contains_key(path) {
+                remove_tracked(work_tree, &work_tree.join(OsStr::from_bytes(path)))?;
+            }
+        }
+        for path in &self.changed {
+            let Some(&(mode, id)) = self.wanted.get(path) else {
+                continue;
+            };
+            let abs = work_tree.join(OsStr::from_bytes(path));
+            let stat = write_entry(repo, &abs, mode, &id)?;
+            self.index.refresh_stat(path, stat);
+        }
+        self.index.save(repo)
+    }
+}
+
+/// Diverged merges reject file/directory swaps. Check every parent from the
+/// root down without following a symlink or writing through it.
+fn check_merge_path(root: &Path, path: &[u8]) -> Result<()> {
+    let mut abs = root.to_owned();
+    let mut parts = path.split(|&b| b == b'/').peekable();
+    while let Some(part) = parts.next() {
+        abs.push(OsStr::from_bytes(part));
+        match fs::symlink_metadata(&abs) {
+            Ok(meta) if parts.peek().is_some() && meta.is_dir() => continue,
+            Ok(meta) if parts.peek().is_none() && (meta.is_file() || meta.is_symlink()) => break,
+            Ok(_) => {
+                return Err(Error::CheckoutConflict(vec![
+                    String::from_utf8_lossy(path).into_owned(),
+                ]));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+            Err(e) => return Err(Error::at(&abs)(e)),
+        }
+    }
+    Ok(())
 }
 
 /// Writes `HEAD`: `ref: <name>` for a branch, or a bare id when detached.
@@ -169,7 +255,7 @@ pub(crate) fn snapshot_of_head(repo: &Repository) -> Result<Snapshot> {
     }
 }
 
-fn snapshot_of_commit(repo: &Repository, id: &ObjectId) -> Result<Snapshot> {
+pub(crate) fn snapshot_of_commit(repo: &Repository, id: &ObjectId) -> Result<Snapshot> {
     let commit = repo.read_commit(id)?;
     let mut out = Snapshot::new();
     flatten(repo, &commit.tree, b"", &mut out)?;
@@ -179,6 +265,11 @@ fn snapshot_of_commit(repo: &Repository, id: &ObjectId) -> Result<Snapshot> {
 /// Collects every non-directory entry below `tree` with its full path.
 fn flatten(repo: &Repository, tree: &ObjectId, prefix: &[u8], out: &mut Snapshot) -> Result<()> {
     for entry in repo.read_tree(tree)? {
+        if matches!(entry.name.as_slice(), b"" | b"." | b".." | b".git")
+            || entry.name.contains(&b'/')
+        {
+            return Err(Error::InvalidTree("unsafe path component"));
+        }
         let mut path = prefix.to_vec();
         path.extend_from_slice(&entry.name);
         if entry.mode == EntryMode::Tree {

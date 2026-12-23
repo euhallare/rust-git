@@ -142,6 +142,17 @@ impl Index {
         Ok(())
     }
 
+    pub(crate) fn set_conflict(&mut self, path: Vec<u8>, stages: Stages) {
+        self.entries.insert(path, Entry::Unmerged(Box::new(stages)));
+    }
+
+    /// Worktree conflict markers never supply stat data for the original blobs.
+    pub(crate) fn refresh_stat(&mut self, path: &[u8], stat: Stat) {
+        if let Some(Entry::Resolved(entry)) = self.entries.get_mut(path) {
+            entry.stat = stat;
+        }
+    }
+
     pub(crate) fn tracks(&self, path: &[u8]) -> bool {
         self.entries.contains_key(path)
     }

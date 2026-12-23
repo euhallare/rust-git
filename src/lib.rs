@@ -250,25 +250,33 @@ fn run_commit(messages: &[String]) -> Result<()> {
 
     let head = repo.head()?;
     let parent = repo.head_commit()?;
+    let second_parent = merge::pending(&repo)?;
+    if let Some(id) = second_parent {
+        parent.ok_or(Error::NoCommits)?;
+        repo.read_commit(&id)?;
+    }
     let tree = Index::load(&repo)?.write_tree(&repo)?;
 
     let previous_tree = match &parent {
         Some(id) => repo.read_commit(id)?.tree,
         None => object::hash_object(ObjectKind::Tree, &[]),
     };
-    if tree == previous_tree {
+    if tree == previous_tree && second_parent.is_none() {
         return Err(Error::NothingToCommit);
     }
 
     let new_commit = Commit {
         tree,
-        parents: parent.into_iter().collect(),
+        parents: parent.into_iter().chain(second_parent).collect(),
         author,
         committer,
         message,
     };
     let id = repo.write_object(ObjectKind::Commit, &new_commit.encode())?;
     repo.update_head(&id)?;
+    if second_parent.is_some() {
+        merge::finish(&repo)?;
+    }
 
     let location = match &head {
         Head::Branch(name) => name.strip_prefix("refs/heads/").unwrap_or(name.as_str()),
