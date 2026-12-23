@@ -1,14 +1,13 @@
 # Mini-git roadmap
 
-Milestone 9 delivered three-way merging. [Milestone 10](10-reset-and-merge-recovery.md)
-adds ways to finish or abandon a merge and to move HEAD, the index, and the
-working tree independently. Later milestones are proposals in recommended order.
+Milestones 9–11 cover three-way merges, recovery, and selective file
+operations. The next proposed milestone is reflog and history recovery.
 
 | # | Milestone | Status | Difficulty | What should work by the end |
 |---|---|---|---|---|
 | 9 | [Three-way merge](09-three-way-merge.md) | Complete | Hard | Merge diverged histories with one best base and resolve conflicts through `add` and `commit -m`. |
 | 10 | [Reset and merge recovery](10-reset-and-merge-recovery.md) | Complete | Medium–hard | Abort or continue a merge, reset a branch, and unstage selected paths. |
-| 11 | Restore and remove files | Proposed | Medium | Use `restore` to recover files from the index or a tree and `rm` to stage removals, including `--cached`. |
+| 11 | [Restore and remove files](11-restore-and-rm.md) | Complete | Medium | Use `restore` to recover files from the index or a tree and `rm` to stage removals, including `--cached`. |
 | 12 | Reflog and history recovery | Proposed | Medium | Record ref movements, display the reflog, and recover a previous tip with a selector such as `HEAD@{1}`. |
 | 13 | Cherry-pick and revert | Proposed | Hard | Apply a commit’s change or its inverse, resolve conflicts, and continue or abort the operation. |
 | 14 | Stash | Proposed | Hard | Save staged and unstaged changes, list saved states, and apply, pop, or drop a stash. |

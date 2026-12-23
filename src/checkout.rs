@@ -256,9 +256,12 @@ pub(crate) fn snapshot_of_head(repo: &Repository) -> Result<Snapshot> {
 }
 
 pub(crate) fn snapshot_of_commit(repo: &Repository, id: &ObjectId) -> Result<Snapshot> {
-    let commit = repo.read_commit(id)?;
+    snapshot_of_tree(repo, &repo.read_commit(id)?.tree)
+}
+
+pub(crate) fn snapshot_of_tree(repo: &Repository, tree: &ObjectId) -> Result<Snapshot> {
     let mut out = Snapshot::new();
-    flatten(repo, &commit.tree, b"", &mut out)?;
+    flatten(repo, tree, b"", &mut out)?;
     Ok(out)
 }
 
