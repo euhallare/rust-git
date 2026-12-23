@@ -27,7 +27,7 @@ pub struct Signature {
 
 impl Signature {
     /// Parses `Name <email> <seconds> <±HHMM>`.
-    fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         let open = text.find('<')?;
         let close = text.rfind('>')?;
         if close < open {

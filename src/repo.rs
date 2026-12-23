@@ -306,6 +306,42 @@ impl Repository {
         Ok(ids)
     }
 
+    /// Reserve the tip and all its logs before changing the index or worktree.
+    pub(crate) fn prepare_tip(&self, id: ObjectId, message: &str) -> Result<RefUpdate> {
+        let head = self.head()?;
+        let name = match &head {
+            Head::Branch(name) => name.as_str(),
+            Head::Detached(_) => "HEAD",
+        };
+        let tip = LockedWrite::prepare(&self.git_dir.join(name), format!("{id}\n").as_bytes())?;
+        let old = self.head_commit()?;
+        if name == "HEAD" && old == Some(id) {
+            return Ok(RefUpdate(vec![tip]));
+        }
+        let record = crate::reflog::action(self, old, id, message)?;
+        let mut writes = vec![tip, crate::reflog::append(self, "HEAD", &record)?];
+        if name != "HEAD" && old != Some(id) {
+            writes.push(crate::reflog::append(self, name, &record)?);
+        }
+        Ok(RefUpdate(writes))
+    }
+
+    pub(crate) fn prepare_branch(
+        &self,
+        name: &str,
+        id: ObjectId,
+        start: &str,
+    ) -> Result<RefUpdate> {
+        validate_ref_name(name)?;
+        let tip = LockedWrite::prepare(&self.git_dir.join(name), format!("{id}\n").as_bytes())?;
+        let record =
+            crate::reflog::action(self, None, id, &format!("branch: Created from {start}"))?;
+        Ok(RefUpdate(vec![
+            tip,
+            crate::reflog::append(self, name, &record)?,
+        ]))
+    }
+
     /// Points a ref (e.g. `refs/heads/main`) at `id`, creating it if needed.
     pub fn update_ref(&self, name: &str, id: &ObjectId) -> Result<()> {
         validate_ref_name(name)?;
@@ -315,10 +351,7 @@ impl Repository {
     /// Moves whatever `HEAD` points at: the current branch, or `HEAD` itself
     /// when detached.
     pub fn update_head(&self, id: &ObjectId) -> Result<()> {
-        match self.head()? {
-            Head::Branch(name) => self.update_ref(&name, id),
-            Head::Detached(_) => write_ref_file(&self.git_dir.join("HEAD"), id),
-        }
+        self.prepare_tip(*id, "update HEAD")?.commit()
     }
 
     /// `.git/objects/ab/cdef...`: first two hex chars are the directory.
@@ -387,6 +420,16 @@ pub(crate) fn write_locked(path: &Path, contents: &[u8]) -> Result<()> {
     LockedWrite::prepare(path, contents)?.commit()
 }
 
+pub(crate) struct RefUpdate(pub(crate) Vec<LockedWrite>);
+impl RefUpdate {
+    pub(crate) fn commit(self) -> Result<()> {
+        for write in self.0 {
+            write.commit()?;
+        }
+        Ok(())
+    }
+}
+
 /// A complete replacement held under an exclusive lock. Reset reserves all
 /// its destinations before touching working files. Dropping cancels a write.
 pub(crate) struct LockedWrite {
@@ -397,6 +440,16 @@ pub(crate) struct LockedWrite {
 
 impl LockedWrite {
     pub(crate) fn prepare(path: &Path, contents: &[u8]) -> Result<Self> {
+        Self::prepare_with(path, |file| {
+            file.write_all(contents).map_err(Error::at(path))
+        })
+    }
+
+    // Hold the lock while reading the previous contents of a reflog.
+    pub(crate) fn prepare_with(
+        path: &Path,
+        build: impl FnOnce(&mut fs::File) -> Result<()>,
+    ) -> Result<Self> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(Error::at(parent))?;
         }
@@ -421,8 +474,20 @@ impl LockedWrite {
             lock,
             committed: false,
         };
-        file.write_all(contents).map_err(Error::at(&write.lock))?;
+        build(&mut file)?;
         Ok(write)
+    }
+
+    pub(crate) fn remove(self, root: &Path) -> Result<()> {
+        fs::remove_file(&self.path).map_err(Error::at(&self.path))?;
+        let path = self.path.clone();
+        drop(self); // Release the lock before pruning empty branch directories.
+        for dir in path.ancestors().skip(1) {
+            if dir == root || fs::remove_dir(dir).is_err() {
+                break;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn commit(mut self) -> Result<()> {

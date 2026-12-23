@@ -17,7 +17,7 @@ use std::path::Path;
 use crate::error::{Error, Result};
 use crate::index::{Index, IndexEntry, Stages, Stat};
 use crate::object::{ObjectId, ObjectKind};
-use crate::repo::{Head, Repository, validate_ref_name, write_locked};
+use crate::repo::{Head, LockedWrite, RefUpdate, Repository, validate_ref_name};
 use crate::revision;
 use crate::tree::EntryMode;
 use crate::worktree;
@@ -66,21 +66,67 @@ pub fn create_branch_and_switch(repo: &Repository, name: &str) -> Result<()> {
     if repo.resolve_ref(&refname)?.is_some() {
         return Err(Error::BranchExists(name.to_owned()));
     }
-    if let Some(id) = repo.head_commit()? {
-        repo.update_ref(&refname, &id)?;
+    let id = repo.head_commit()?;
+    let switch = prepare_switch(repo, &Head::Branch(refname.clone()), id, name)?;
+    if let Some(id) = id {
+        repo.prepare_branch(&refname, id, "HEAD")?.commit()?;
     }
-    set_head(repo, &Head::Branch(refname))
+    switch.commit()
 }
 
 /// Rewrites the working tree and index so they match `target`, then points
 /// `HEAD` at `new_head`.
 pub fn switch(repo: &Repository, new_head: &Head, target: ObjectId) -> Result<()> {
+    switch_to(repo, new_head, target, &head_label(new_head))
+}
+
+fn head_label(head: &Head) -> String {
+    match head {
+        Head::Branch(name) => name.strip_prefix("refs/heads/").unwrap_or(name).to_owned(),
+        Head::Detached(id) => id.to_string(),
+    }
+}
+
+pub(crate) fn switch_to(
+    repo: &Repository,
+    new_head: &Head,
+    target: ObjectId,
+    spec: &str,
+) -> Result<()> {
+    let switch = prepare_switch(repo, new_head, Some(target), spec)?;
+    update_tree(repo, target)?;
+    switch.commit()
+}
+
+fn prepare_switch(
+    repo: &Repository,
+    head: &Head,
+    target: Option<ObjectId>,
+    spec: &str,
+) -> Result<RefUpdate> {
+    let mut writes = vec![prepare_head(repo, head)?];
+    let old = repo.head()?;
+    if let Some(id) = target
+        && !(matches!(head, Head::Detached(_)) && old == *head)
+    {
+        let from = head_label(&old);
+        let record = crate::reflog::action(
+            repo,
+            repo.head_commit()?,
+            id,
+            &format!("checkout: moving from {from} to {spec}"),
+        )?;
+        writes.push(crate::reflog::append(repo, "HEAD", &record)?);
+    }
+    Ok(RefUpdate(writes))
+}
+
+pub(crate) fn update_tree(repo: &Repository, target: ObjectId) -> Result<()> {
     let index = crate::merge::ensure_idle(repo)?;
     let current = snapshot_of_head(repo)?;
     let wanted = snapshot_of_commit(repo, &target)?;
     let update = Update::prepare(repo, &current, wanted, index, None)?;
-    update.apply(repo, &current)?;
-    set_head(repo, new_head)
+    update.apply(repo, &current)
 }
 
 /// A preflighted worktree update. A merge can write its tree from the planned
@@ -201,6 +247,14 @@ fn check_merge_path(root: &Path, path: &[u8]) -> Result<()> {
 
 /// Writes `HEAD`: `ref: <name>` for a branch, or a bare id when detached.
 pub fn set_head(repo: &Repository, head: &Head) -> Result<()> {
+    let target = match head {
+        Head::Branch(name) => repo.resolve_ref(name)?,
+        Head::Detached(id) => Some(*id),
+    };
+    prepare_switch(repo, head, target, &head_label(head))?.commit()
+}
+
+pub(crate) fn prepare_head(repo: &Repository, head: &Head) -> Result<LockedWrite> {
     let text = match head {
         Head::Branch(name) => {
             validate_ref_name(name)?;
@@ -208,7 +262,7 @@ pub fn set_head(repo: &Repository, head: &Head) -> Result<()> {
         }
         Head::Detached(id) => format!("{id}\n"),
     };
-    write_locked(&repo.git_dir().join("HEAD"), text.as_bytes())
+    LockedWrite::prepare(&repo.git_dir().join("HEAD"), text.as_bytes())
 }
 
 /// A changed path is safe to overwrite only if the index still matches the

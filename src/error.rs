@@ -10,6 +10,13 @@ use crate::object::{ObjectId, ObjectKind};
 /// Every way a `mini-git` operation can fail.
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("malformed reflog {} at line {}", .0.display(), .1)]
+    InvalidReflog(PathBuf, usize),
+    #[error("no reflog history for {0}")]
+    NoReflog(String),
+    #[error("reflog for {0} only has {1} entries")]
+    ReflogRange(String, usize),
+
     /// An I/O failure, tagged with the path involved so messages are useful.
     #[error("{}: {source}", .path.display())]
     Io {

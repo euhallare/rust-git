@@ -17,6 +17,13 @@ pub struct Cli {
 /// Supported subcommands (one more per milestone).
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Display local ref updates, newest first
+    Reflog {
+        #[arg(short = 'n', long)]
+        max_count: Option<usize>,
+        #[arg(value_name = "show|ref", num_args = 0..=2)]
+        args: Vec<String>,
+    },
     /// Create an empty repository (or re-initialize an existing one)
     Init {
         /// Directory to initialize; created if missing

@@ -15,6 +15,7 @@ pub mod index;
 pub mod merge;
 pub mod object;
 pub mod patch;
+mod reflog;
 pub mod repo;
 mod reset;
 mod restore;
@@ -84,6 +85,9 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Commit { messages } => {
             let repo = Repository::discover(Path::new("."))?;
             run_commit(&repo, &messages.join("\n\n"))
+        }
+        Command::Reflog { max_count, args } => {
+            reflog::show(&Repository::discover(Path::new("."))?, &args, max_count)
         }
         Command::Log {
             oneline,
@@ -335,7 +339,14 @@ fn run_commit(repo: &Repository, text: &str) -> Result<()> {
         message,
     };
     let id = repo.write_object(ObjectKind::Commit, &new_commit.encode())?;
-    repo.update_head(&id)?;
+    let action = match new_commit.parents.len() {
+        0 => "commit (initial)",
+        1 => "commit",
+        _ => "commit (merge)",
+    };
+    let subject = new_commit.message.lines().next().unwrap_or("");
+    repo.prepare_tip(id, &format!("{action}: {subject}"))?
+        .commit()?;
     if second_parent.is_some() {
         merge::finish(repo)?;
     }
@@ -349,7 +360,6 @@ fn run_commit(repo: &Repository, text: &str) -> Result<()> {
     } else {
         ""
     };
-    let subject = new_commit.message.lines().next().unwrap_or("");
     println!("[{location}{root_marker} {}] {subject}", id.short());
     Ok(())
 }
@@ -556,7 +566,7 @@ fn run_checkout(new_branch: bool, target: &str) -> Result<()> {
     }
 
     let (head, id) = checkout::resolve_target(&repo, target)?;
-    checkout::switch(&repo, &head, id)?;
+    checkout::switch_to(&repo, &head, id, target)?;
     match &head {
         Head::Branch(name) => {
             let short = name.strip_prefix("refs/heads/").unwrap_or(name.as_str());
