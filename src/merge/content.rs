@@ -11,7 +11,7 @@ pub(super) struct Merged {
     eol: &'static [u8],
 }
 
-pub(super) fn merge(base: &[u8], ours: &[u8], theirs: &[u8], label: &str) -> Merged {
+pub(super) fn merge(base: &[u8], ours: &[u8], theirs: &[u8], labels: [&str; 2]) -> Merged {
     let base = split_lines(base);
     let ours = split_lines(ours);
     let theirs = split_lines(theirs);
@@ -73,7 +73,7 @@ pub(super) fn merge(base: &[u8], ours: &[u8], theirs: &[u8], label: &str) -> Mer
             }
             overlaps.push((ours_pos + (start - pos)..x, theirs_pos + (start - pos)..y));
         } else {
-            out.refine(&ours, &theirs, &mut overlaps, label);
+            out.refine(&ours, &theirs, &mut overlaps, labels);
             if a.is_some() {
                 append(&mut out.data, &ours[ours_pos..x]);
             } else {
@@ -84,7 +84,7 @@ pub(super) fn merge(base: &[u8], ours: &[u8], theirs: &[u8], label: &str) -> Mer
         ours_pos = x;
         theirs_pos = y;
     }
-    out.refine(&ours, &theirs, &mut overlaps, label);
+    out.refine(&ours, &theirs, &mut overlaps, labels);
     append(&mut out.data, &base[pos..]);
     out
 }
@@ -105,7 +105,7 @@ impl Merged {
         left: &[&[u8]],
         right: &[&[u8]],
         overlaps: &mut Vec<Overlap>,
-        label: &str,
+        labels: [&str; 2],
     ) {
         let (Some(first), Some(last)) = (overlaps.first(), overlaps.last()) else {
             return;
@@ -134,14 +134,15 @@ impl Merged {
             }
             append(&mut self.data, &left[pos..c.start_a]);
             self.conflicted = true;
-            self.data.extend_from_slice(b"<<<<<<< HEAD");
+            self.data.extend_from_slice(b"<<<<<<< ");
+            self.data.extend_from_slice(labels[0].as_bytes());
             self.data.extend_from_slice(self.eol);
             self.side(&left[c.start_a..a]);
             self.data.extend_from_slice(b"=======");
             self.data.extend_from_slice(self.eol);
             self.side(&right[c.start_b..b]);
             self.data.extend_from_slice(b">>>>>>> ");
-            self.data.extend_from_slice(label.as_bytes());
+            self.data.extend_from_slice(labels[1].as_bytes());
             self.data.extend_from_slice(self.eol);
             pos = a;
         }

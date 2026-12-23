@@ -2,6 +2,7 @@
 
 mod content;
 mod three_way;
+pub(crate) use three_way::plan as plan_change;
 
 use std::{fs, io};
 
@@ -152,7 +153,7 @@ pub(crate) fn prepare_change(
     {
         return Err(Error::StagedChanges);
     }
-    let plan = three_way::plan(repo, ancestor, current, target, label)?;
+    let plan = plan_change(repo, ancestor, current, target, Some(["HEAD", label]))?;
     checkout::Update::prepare(repo, current, plan.files, index, Some(plan.conflicts))
 }
 

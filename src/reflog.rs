@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use crate::checkout::branch_ref;
 use crate::commit::Signature;
 use crate::config::Config;
-use crate::date::Timestamp;
 use crate::identity::{self, Role};
 use crate::object::ObjectId;
 use crate::repo::{LockedWrite, Repository, validate_ref_name};
@@ -30,10 +29,10 @@ pub(crate) fn path(repo: &Repository, name: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-struct Entry {
+pub(crate) struct Entry {
     old: ObjectId,
-    new: ObjectId,
-    message: String,
+    pub(crate) new: ObjectId,
+    pub(crate) message: String,
 }
 
 fn parse(line: &str) -> Option<Entry> {
@@ -52,7 +51,7 @@ fn parse(line: &str) -> Option<Entry> {
     })
 }
 
-fn read(path: &Path) -> Result<Vec<u8>> {
+pub(crate) fn read(path: &Path) -> Result<Vec<u8>> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -61,7 +60,10 @@ fn read(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn entries<'a>(path: &'a Path, bytes: &'a [u8]) -> impl Iterator<Item = Result<Entry>> + 'a {
+pub(crate) fn entries<'a>(
+    path: &'a Path,
+    bytes: &'a [u8],
+) -> impl Iterator<Item = Result<Entry>> + 'a {
     bytes
         .split_inclusive(|b| *b == b'\n')
         .enumerate()
@@ -81,15 +83,18 @@ fn validated_bytes(path: &Path) -> Result<Vec<u8>> {
 }
 
 fn history(repo: &Repository, name: &str) -> Result<Vec<Entry>> {
-    let full = if name == "HEAD" {
-        repo.head_commit()?.ok_or(Error::NoCommits)?;
-        name.to_owned()
-    } else {
-        let full = branch_ref(name.strip_prefix("refs/heads/").unwrap_or(name))?;
-        repo.resolve_ref(&full)?
-            .ok_or_else(|| Error::NoSuchBranch(name.into()))?;
-        full
-    };
+    let full =
+        if name == "refs/stash" || (name == "stash" && repo.resolve_ref("refs/stash")?.is_some()) {
+            "refs/stash".to_owned()
+        } else if name == "HEAD" {
+            repo.head_commit()?.ok_or(Error::NoCommits)?;
+            name.to_owned()
+        } else {
+            let full = branch_ref(name.strip_prefix("refs/heads/").unwrap_or(name))?;
+            repo.resolve_ref(&full)?
+                .ok_or_else(|| Error::NoSuchBranch(name.into()))?;
+            full
+        };
     let file = path(repo, &full)?;
     entries(&file, &read(&file)?).collect()
 }
@@ -153,14 +158,7 @@ pub(crate) fn action(
     new: ObjectId,
     message: &str,
 ) -> Result<String> {
-    let who = match identity::resolve(Role::Committer, &Config::load(repo.git_dir())?) {
-        Err(Error::MissingIdentity) => Signature {
-            name: "mini-git".into(),
-            email: "mini-git@localhost".into(),
-            when: Timestamp::now()?,
-        },
-        result => result?,
-    };
+    let who = identity::for_recovery(Role::Committer, &Config::load(repo.git_dir())?)?;
     let message = message.split_whitespace().collect::<Vec<_>>().join(" ");
     Ok(format!(
         "{} {new} {who}\t{message}\n",

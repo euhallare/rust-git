@@ -59,6 +59,16 @@ pub struct Commit {
 }
 
 impl Commit {
+    /// Git formats the first paragraph as a single line.
+    pub(crate) fn subject(&self) -> String {
+        self.message
+            .lines()
+            .skip_while(|line| line.trim().is_empty())
+            .take_while(|line| !line.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     /// Serializes the commit body (without the `commit <size>\0` object header).
     pub fn encode(&self) -> Vec<u8> {
         let mut lines = vec![format!("tree {}", self.tree)];

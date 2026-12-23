@@ -49,6 +49,18 @@ pub fn resolve(role: Role, config: &Config) -> Result<Signature> {
     Ok(Signature { name, email, when })
 }
 
+/// Local recovery records can be created before the user configures Git.
+pub(crate) fn for_recovery(role: Role, config: &Config) -> Result<Signature> {
+    match resolve(role, config) {
+        Err(Error::MissingIdentity) => Ok(Signature {
+            name: "mini-git".into(),
+            email: "mini-git@localhost".into(),
+            when: Timestamp::now()?,
+        }),
+        result => result,
+    }
+}
+
 fn env_non_empty(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|value| !value.is_empty())
 }

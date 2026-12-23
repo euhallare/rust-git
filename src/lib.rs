@@ -22,6 +22,7 @@ mod reset;
 mod restore;
 pub mod revision;
 mod rm;
+mod stash;
 pub mod status;
 pub mod tree;
 pub mod worktree;
@@ -83,6 +84,7 @@ pub fn run(cli: Cli) -> Result<()> {
                 name_only,
             },
         ),
+        Command::Stash { command } => stash::run(&Repository::discover(Path::new("."))?, command),
         Command::CherryPick(args) => replay::run(replay::Kind::Pick, args),
         Command::Revert(args) => replay::run(replay::Kind::Revert, args),
         Command::Commit { messages } => {
@@ -402,14 +404,7 @@ fn run_log(revision: Option<&str>, oneline: bool, max_count: Option<usize>) -> R
     for (n, item) in walk.enumerate() {
         let (id, commit) = item?;
         if oneline {
-            // Git joins the first paragraph's lines with spaces.
-            let subject: Vec<&str> = commit
-                .message
-                .lines()
-                .skip_while(|line| line.trim().is_empty())
-                .take_while(|line| !line.trim().is_empty())
-                .collect();
-            writeln!(out, "{} {}", id.short(), subject.join(" ")).map_err(stdout_err)?;
+            writeln!(out, "{} {}", id.short(), commit.subject()).map_err(stdout_err)?;
             continue;
         }
         if n > 0 {

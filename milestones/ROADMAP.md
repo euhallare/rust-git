@@ -1,7 +1,7 @@
 # Mini-git roadmap
 
-Milestones 9–13 cover three-way merges, recovery, selective file operations,
-reflogs, cherry-pick and revert. The next proposed milestone is stash.
+Milestones 9–14 cover three-way merges, recovery, selective file operations,
+reflogs, cherry-pick, revert and stash. The next proposed milestone is rebase.
 
 | # | Milestone | Status | Difficulty | What should work by the end |
 |---|---|---|---|---|
@@ -10,7 +10,7 @@ reflogs, cherry-pick and revert. The next proposed milestone is stash.
 | 11 | [Restore and remove files](11-restore-and-rm.md) | Complete | Medium | Use `restore` to recover files from the index or a tree and `rm` to stage removals, including `--cached`. |
 | 12 | [Reflog and history recovery](12-reflog-and-history-recovery.md) | Complete | Medium | Record ref movements, display the reflog, and recover a previous tip with a selector such as `HEAD@{1}`. |
 | 13 | [Cherry-pick and revert](13-cherry-pick-and-revert.md) | Complete | Hard | Apply a commit’s change or its inverse, resolve conflicts, and continue or abort the operation. |
-| 14 | Stash | Proposed | Hard | Save staged and unstaged changes, list saved states, and apply, pop, or drop a stash. |
+| 14 | [Stash](14-stash.md) | Complete | Hard | Save staged and unstaged changes, list saved states, and apply, pop, or drop a stash. |
 | 15 | Rebase | Proposed | Very hard | Replay commits onto a new base, resume after conflicts, and support interactive reordering, squashing, and dropping. |
 | 16 | Rename detection | Proposed | Hard | Recognize exact and similar renames in status and diff, then use those matches in three-way merges. |
 | 17 | Packfiles and delta compression | Proposed | Very hard | Locate packed objects, reconstruct delta chains, and produce packs that Git can read and verify. |

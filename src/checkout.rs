@@ -219,7 +219,14 @@ impl Update {
             };
             let abs = work_tree.join(OsStr::from_bytes(path));
             let stat = write_entry(repo, &abs, mode, &id)?;
-            self.index.refresh_stat(path, stat);
+            // A stash may restore different versions to the index and disk.
+            if self
+                .index
+                .get(path)
+                .is_some_and(|entry| (entry.mode, entry.id) == (mode, id))
+            {
+                self.index.refresh_stat(path, stat);
+            }
         }
         Ok(())
     }
