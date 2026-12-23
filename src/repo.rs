@@ -190,6 +190,41 @@ impl Repository {
         }
     }
 
+    /// Fail before changing files if another writer already holds the lock.
+    /// Actual writes still use the repository's exclusive lock and rename.
+    pub(crate) fn check_lock(&self, name: &str) -> Result<()> {
+        let lock = self.git_dir().join(format!("{name}.lock"));
+        match lock.symlink_metadata() {
+            Ok(_) => Err(Error::at(&lock)(io::ErrorKind::AlreadyExists.into())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(Error::at(&lock)(e)),
+        }
+    }
+
+    /// Read single-commit merge/reset metadata. Malformed contents must
+    /// never be echoed to the terminal as part of a parse error.
+    pub(crate) fn read_pseudoref(&self, name: &str) -> Result<Option<ObjectId>> {
+        let path = self.git_dir.join(name);
+        match path.symlink_metadata() {
+            Ok(meta) if !meta.is_file() => return Err(Error::InvalidRef(name.to_owned())),
+            Ok(_) => (),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(Error::at(&path)(e)),
+        }
+        let text = fs::read_to_string(&path).map_err(Error::at(&path))?;
+        text.trim()
+            .parse()
+            .map(Some)
+            .map_err(|_| Error::InvalidRef(name.to_owned()))
+    }
+
+    pub(crate) fn prepare_orig_head(&self, id: ObjectId) -> Result<LockedWrite> {
+        LockedWrite::prepare(
+            &self.git_dir.join("ORIG_HEAD"),
+            format!("{id}\n").as_bytes(),
+        )
+    }
+
     /// Reads a loose ref such as `refs/heads/main`; `None` if it doesn't exist.
     ///
     /// Packed refs (`packed-refs`) and symbolic refs are not supported yet.
@@ -349,26 +384,60 @@ fn write_ref_file(path: &Path, id: &ObjectId) -> Result<()> {
 
 /// Atomically replaces the file at `path` with `contents` (lock file + rename).
 pub(crate) fn write_locked(path: &Path, contents: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(Error::at(parent))?;
-    }
-    let mut lock_name = path.as_os_str().to_owned();
-    lock_name.push(".lock");
-    let lock = PathBuf::from(lock_name);
+    LockedWrite::prepare(path, contents)?.commit()
+}
 
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&lock)
-        .map_err(Error::at(&lock))?;
-    let written = file.write_all(contents).map_err(Error::at(&lock));
-    drop(file);
+/// A complete replacement held under an exclusive lock. Reset reserves all
+/// its destinations before touching working files. Dropping cancels a write.
+pub(crate) struct LockedWrite {
+    path: PathBuf,
+    lock: PathBuf,
+    committed: bool,
+}
 
-    let result = written.and_then(|()| fs::rename(&lock, path).map_err(Error::at(path)));
-    if result.is_err() {
-        let _ = fs::remove_file(&lock); // best-effort cleanup
+impl LockedWrite {
+    pub(crate) fn prepare(path: &Path, contents: &[u8]) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(Error::at(parent))?;
+        }
+        match path.symlink_metadata() {
+            Ok(meta) if !meta.is_file() => {
+                return Err(Error::Unsupported("non-file write destination"));
+            }
+            Ok(_) => (),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(Error::at(path)(e)),
+        }
+        let mut name = path.as_os_str().to_owned();
+        name.push(".lock");
+        let lock = PathBuf::from(name);
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock)
+            .map_err(Error::at(&lock))?;
+        let write = Self {
+            path: path.to_owned(),
+            lock,
+            committed: false,
+        };
+        file.write_all(contents).map_err(Error::at(&write.lock))?;
+        Ok(write)
     }
-    result
+
+    pub(crate) fn commit(mut self) -> Result<()> {
+        fs::rename(&self.lock, &self.path).map_err(Error::at(&self.path))?;
+        self.committed = true;
+        Ok(())
+    }
+}
+
+impl Drop for LockedWrite {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = fs::remove_file(&self.lock);
+        }
+    }
 }
 
 fn make_read_only(path: &Path) -> Result<()> {
