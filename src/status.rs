@@ -27,6 +27,7 @@ use crate::worktree;
 /// How one side of a path differs from the other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
+    Unmerged,
     Added,
     Modified,
     Deleted,
@@ -37,6 +38,7 @@ pub enum Change {
 impl Change {
     fn letter(self) -> u8 {
         match self {
+            Self::Unmerged => b'U',
             Self::Added => b'A',
             Self::Modified => b'M',
             Self::Deleted => b'D',
@@ -86,7 +88,7 @@ pub fn compute(repo: &Repository) -> Result<Status> {
         }
     }
     for path in head.keys() {
-        if index.get(path).is_none() {
+        if !index.tracks(path) {
             status.changes.insert(
                 path.clone(),
                 PathStatus {
@@ -95,6 +97,27 @@ pub fn compute(repo: &Repository) -> Result<Status> {
                 },
             );
         }
+    }
+
+    for (path, stages) in index.conflicts() {
+        use Change::{Added, Deleted, Unmerged};
+        let (left, right) = match stages.each_ref().map(Option::is_some) {
+            [true, true, true] => (Unmerged, Unmerged),
+            [true, true, false] => (Unmerged, Deleted),
+            [true, false, true] => (Deleted, Unmerged),
+            [true, false, false] => (Deleted, Deleted),
+            [false, true, true] => (Added, Added),
+            [false, true, false] => (Added, Unmerged),
+            [false, false, true] => (Unmerged, Added),
+            [false, false, false] => return Err(Error::InvalidIndex("empty conflict")),
+        };
+        status.changes.insert(
+            path.to_vec(),
+            PathStatus {
+                staged: Some(left),
+                unstaged: Some(right),
+            },
+        );
     }
 
     let mut walker = Untracked {
@@ -172,7 +195,7 @@ impl Untracked<'_> {
                 // A directory sitting where a tracked *file* is recorded: Git
                 // treats the name as tracked and lists nothing inside it (the
                 // file itself already shows up as deleted).
-                if self.index.get(&child).is_some() {
+                if self.index.tracks(&child) {
                     continue;
                 }
                 if self.ignore.is_ignored(&child, true) {
@@ -190,7 +213,7 @@ impl Untracked<'_> {
                     }
                 }
             } else if file_type.is_file() || file_type.is_symlink() {
-                if self.index.get(&child).is_some() || self.ignore.is_ignored(&child, false) {
+                if self.index.tracks(&child) || self.ignore.is_ignored(&child, false) {
                     continue;
                 }
                 any = true;

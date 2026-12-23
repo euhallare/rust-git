@@ -142,6 +142,10 @@ impl Index {
         Ok(())
     }
 
+    pub(crate) fn tracks(&self, path: &[u8]) -> bool {
+        self.entries.contains_key(path)
+    }
+
     /// Whether any entry lives below the directory `dir`.
     pub fn contains_dir(&self, dir: &[u8]) -> bool {
         let mut prefix = dir.to_vec();
