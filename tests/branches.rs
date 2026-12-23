@@ -822,18 +822,20 @@ fn merge_refuses_to_overwrite_local_work() {
 }
 
 #[test]
-fn diverged_histories_are_reported_as_unsupported_and_change_nothing() {
+fn diverged_histories_merge_like_git() {
     let ours = fast_forwardable();
     let root = ours.path();
     put(root, "main-only.txt", b"m\n");
     let main_tip = commit_all(root, "main moves on");
-    let before = ok_stdout(&git(&["status", "--porcelain"], root));
-
-    let out = mini_git(&["merge", "feature"], root);
-    assert!(!out.status.success());
-    assert!(stderr(&out).contains("not supported"), "{}", stderr(&out));
-    assert_eq!(head(root), main_tip);
-    assert_eq!(ok_stdout(&git(&["status", "--porcelain"], root)), before);
+    let theirs = copy_repo(root);
+    ok_stdout(&mini_git(&["merge", "feature"], root));
+    ok_stdout(&git(&["merge", "--no-edit", "feature"], theirs.path()));
+    assert_same_result(root, theirs.path());
+    assert_eq!(ok_stdout(&git(&["rev-parse", "HEAD^1"], root)), main_tip);
+    assert_eq!(
+        ok_stdout(&git(&["rev-parse", "HEAD^2"], root)),
+        ok_stdout(&git(&["rev-parse", "feature"], root))
+    );
 }
 
 /// Tiny deterministic generator (xorshift64*), so no extra crate is needed.

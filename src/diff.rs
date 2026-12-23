@@ -54,10 +54,7 @@ pub fn diff_lines<'x>(a: &[&'x [u8]], b: &[&'x [u8]]) -> Vec<Change> {
     let (na, nb) = (a.len(), b.len());
 
     // 1. classify
-    let mut classes: HashMap<&'x [u8], u32> = HashMap::new();
-    let mut freq: Vec<[u32; 2]> = Vec::new(); // occurrences per class in (a, b)
-    let ids_a = classify(a, 0, &mut classes, &mut freq);
-    let ids_b = classify(b, 1, &mut classes, &mut freq);
+    let (ids_a, ids_b, freq) = classify_lines(a, b);
 
     // 2. trim common prefix and suffix
     let lim = na.min(nb);
@@ -92,10 +89,30 @@ pub fn diff_lines<'x>(a: &[&'x [u8]], b: &[&'x [u8]]) -> Vec<Change> {
     myers.recs_cmp(0, red_a.len(), 0, red_b.len());
 
     // 5. canonical placement of every change group
-    compact(&mut chg_a, &ids_a, &chg_b);
-    compact(&mut chg_b, &ids_b, &chg_a);
+    compact_changes(&ids_a, &ids_b, &mut chg_a, &mut chg_b)
+}
 
-    changes_from_marks(&chg_a, &chg_b)
+/// Shared by the Myers diff and the merge algorithm.
+pub(crate) fn compact_changes(
+    ids_a: &[u32],
+    ids_b: &[u32],
+    chg_a: &mut [bool],
+    chg_b: &mut [bool],
+) -> Vec<Change> {
+    compact(chg_a, ids_a, chg_b);
+    compact(chg_b, ids_b, chg_a);
+    changes_from_marks(chg_a, chg_b)
+}
+
+pub(crate) fn classify_lines<'x>(
+    a: &[&'x [u8]],
+    b: &[&'x [u8]],
+) -> (Vec<u32>, Vec<u32>, Vec<[u32; 2]>) {
+    let mut classes: HashMap<&'x [u8], u32> = HashMap::new();
+    let mut freq: Vec<[u32; 2]> = Vec::new(); // occurrences per class in (a, b)
+    let ids_a = classify(a, 0, &mut classes, &mut freq);
+    let ids_b = classify(b, 1, &mut classes, &mut freq);
+    (ids_a, ids_b, freq)
 }
 
 fn classify<'x>(

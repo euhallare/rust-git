@@ -1,0 +1,126 @@
+//! Path decisions for a single merge base. The working copy of a conflicted
+//! file is separate from its original blob IDs in stages 1, 2 and 3.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::content;
+use crate::checkout::Snapshot;
+use crate::diff;
+use crate::error::{Error, Result};
+use crate::index::{IndexEntry, Stages};
+use crate::object::{ObjectId, ObjectKind};
+use crate::repo::Repository;
+use crate::tree::EntryMode;
+
+type File = (EntryMode, ObjectId);
+
+#[derive(Default)]
+pub(super) struct Plan {
+    pub files: Snapshot,
+    pub conflicts: BTreeMap<Vec<u8>, Stages>,
+}
+
+pub(super) fn plan(
+    repo: &Repository,
+    base: &Snapshot,
+    ours: &Snapshot,
+    theirs: &Snapshot,
+    label: &str,
+) -> Result<Plan> {
+    let paths: BTreeSet<&[u8]> = base
+        .keys()
+        .chain(ours.keys())
+        .chain(theirs.keys())
+        .map(Vec::as_slice)
+        .collect();
+    let mut plan = Plan::default();
+    for &path in &paths {
+        for (i, &byte) in path.iter().enumerate() {
+            if byte == b'/' && paths.contains(&path[..i]) {
+                return Err(Error::Unsupported("file/directory collisions in a merge"));
+            }
+        }
+        let versions = [base, ours, theirs].map(|tree| tree.get(path).copied());
+        let (file, conflict) = decide(repo, versions, label)?;
+        if let Some(file) = file {
+            plan.files.insert(path.to_vec(), file);
+        }
+        if conflict {
+            let stages = versions.map(|file| {
+                file.map(|(mode, id)| IndexEntry {
+                    mode,
+                    id,
+                    stat: Default::default(),
+                })
+            });
+            plan.conflicts.insert(path.to_vec(), stages);
+        }
+    }
+    Ok(plan)
+}
+
+fn decide(
+    repo: &Repository,
+    [base, ours, theirs]: [Option<File>; 3],
+    label: &str,
+) -> Result<(Option<File>, bool)> {
+    let modes = [base, ours, theirs]
+        .into_iter()
+        .flatten()
+        .map(|(mode, _)| mode);
+    if modes.clone().any(|m| m == EntryMode::Submodule) && (base != ours || base != theirs) {
+        return Err(Error::Unsupported("submodule changes in a merge"));
+    }
+    if ours == theirs || theirs == base {
+        return Ok((ours, false));
+    }
+    if ours == base {
+        return Ok((theirs, false));
+    }
+    let (Some((om, oid)), Some((tm, tid))) = (ours, theirs) else {
+        // Modify/delete: leave the modified version for the user to inspect.
+        return Ok((ours.or(theirs), true));
+    };
+    if om == EntryMode::Symlink && tm == EntryMode::Symlink {
+        return Ok((ours, true));
+    }
+    if modes.clone().any(|m| m == EntryMode::Symlink) {
+        return Err(Error::Unsupported("incompatible file types in a merge"));
+    }
+
+    // Merge the executable bit independently of changes to the blob. With
+    // two new files and different modes there is no base to break the tie.
+    let mode_conflict = base.is_none() && om != tm;
+    let mode = if base.is_some_and(|(m, _)| m == om) {
+        tm
+    } else {
+        om
+    };
+    let base_id = base.map(|(_, id)| id);
+    if oid == tid || base_id == Some(tid) {
+        return Ok((Some((mode, oid)), mode_conflict));
+    }
+    if base_id == Some(oid) {
+        return Ok((Some((mode, tid)), mode_conflict));
+    }
+
+    let load = |id: ObjectId| {
+        let obj = repo.read_object(&id)?;
+        if obj.kind != ObjectKind::Blob {
+            return Err(Error::NotABlob(id));
+        }
+        Ok(obj.content)
+    };
+    let ancestor = base_id.map(load).transpose()?.unwrap_or_default();
+    let left = load(oid)?;
+    let right = load(tid)?;
+    if [&ancestor, &left, &right]
+        .iter()
+        .any(|data| diff::is_binary(data))
+    {
+        return Ok((Some((mode, oid)), true));
+    }
+    let merged = content::merge(&ancestor, &left, &right, label);
+    let id = repo.write_object(ObjectKind::Blob, &merged.data)?;
+    Ok((Some((mode, id)), mode_conflict || merged.conflicted))
+}

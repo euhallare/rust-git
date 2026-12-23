@@ -133,6 +133,18 @@ pub enum Error {
     #[error("cannot delete the branch {0:?}: it is checked out")]
     BranchCheckedOut(String),
 
+    #[error("unmerged paths remain; resolve them and use add first")]
+    Unmerged,
+
+    #[error("a merge is already in progress; resolve it and commit first")]
+    MergeInProgress,
+
+    #[error("commit staged changes before merging diverged branches")]
+    StagedChanges,
+
+    #[error("merge conflicts in:\n\t{}\nresolve conflicts, then use add and commit -m", .0.join("\n\t"))]
+    MergeConflicts(Vec<String>),
+
     /// Two commits have no common ancestor.
     #[error("no common ancestor found")]
     NoMergeBase,
