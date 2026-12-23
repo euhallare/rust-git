@@ -205,6 +205,59 @@ fn restore_replaces_an_untracked_file_only_in_the_requested_destinations() {
 }
 
 #[test]
+fn restore_an_older_file_over_an_untracked_replacement() {
+    let base = repo();
+    let r = base.path();
+    git(r, &["rm", "new"]);
+    git(r, &["commit", "-m", "remove new"]);
+    fs::write(r.join("new"), "local replacement").unwrap();
+    compare_command(r, &["restore", "--source=HEAD~1", "--", "new"]);
+    assert_eq!(fs::read(r.join("new")).unwrap(), b"second");
+    assert!(git(r, &["ls-files", "new"]).is_empty());
+}
+
+#[test]
+fn restore_child_path_over_a_blocking_file() {
+    let base = repo();
+    let r = base.path();
+    git(r, &["rm", "-r", "sub"]);
+    fs::write(r.join("sub"), "staged file").unwrap();
+    git(r, &["add", "sub"]);
+    git(r, &["commit", "-m", "replace directory"]);
+    fs::write(r.join("sub"), "local edits").unwrap();
+    for indexed in [true, false] {
+        if !indexed {
+            git(r, &["rm", "--cached", "sub"]);
+        }
+        for flags in ["-S", "-W", "-SW"] {
+            let case = copy(r);
+            let root = case.path();
+            compare_command(root, &["restore", flags, "-s", "HEAD~1", "--", "sub/edit"]);
+            if flags == "-S" {
+                assert_eq!(fs::read(root.join("sub")).unwrap(), b"local edits");
+            } else {
+                assert_eq!(fs::read(root.join("sub/edit")).unwrap(), b"base\n");
+                assert!(!root.join("sub/delete").exists());
+            }
+        }
+    }
+}
+
+#[test]
+fn replacing_an_untracked_symlink_does_not_write_through_it() {
+    let base = repo();
+    let r = base.path();
+    let external = tempdir().unwrap();
+    let target = external.path().join("outside");
+    fs::write(&target, "keep").unwrap();
+    git(r, &["rm", "new"]);
+    symlink(&target, r.join("new")).unwrap();
+    compare_command(r, &["restore", "--source=HEAD", "--", "new"]);
+    assert_eq!(fs::read(&target).unwrap(), b"keep");
+    assert_eq!(fs::read(r.join("new")).unwrap(), b"second");
+}
+
+#[test]
 fn refuse_unsafe_parent_links_before_replacing_other_files() {
     let base = repo();
     let r = base.path();
