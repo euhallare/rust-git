@@ -15,17 +15,17 @@ use crate::tree::EntryMode;
 type File = (EntryMode, ObjectId);
 
 #[derive(Default)]
-pub(super) struct Plan {
+pub(crate) struct Plan {
     pub files: Snapshot,
     pub conflicts: BTreeMap<Vec<u8>, Stages>,
 }
 
-pub(super) fn plan(
+pub(crate) fn plan(
     repo: &Repository,
     base: &Snapshot,
     ours: &Snapshot,
     theirs: &Snapshot,
-    label: &str,
+    labels: Option<[&str; 2]>,
 ) -> Result<Plan> {
     let paths: BTreeSet<&[u8]> = base
         .keys()
@@ -41,7 +41,7 @@ pub(super) fn plan(
             }
         }
         let versions = [base, ours, theirs].map(|tree| tree.get(path).copied());
-        let (file, conflict) = decide(repo, versions, label)?;
+        let (file, conflict) = decide(repo, versions, labels)?;
         if let Some(file) = file {
             plan.files.insert(path.to_vec(), file);
         }
@@ -62,7 +62,7 @@ pub(super) fn plan(
 fn decide(
     repo: &Repository,
     [base, ours, theirs]: [Option<File>; 3],
-    label: &str,
+    labels: Option<[&str; 2]>,
 ) -> Result<(Option<File>, bool)> {
     let modes = [base, ours, theirs]
         .into_iter()
@@ -120,7 +120,11 @@ fn decide(
     {
         return Ok((Some((mode, oid)), true));
     }
-    let merged = content::merge(&ancestor, &left, &right, label);
+    // Index-only merges need the conflict decision but never the markers.
+    let merged = content::merge(&ancestor, &left, &right, labels.unwrap_or(["", ""]));
+    if labels.is_none() && (merged.conflicted || mode_conflict) {
+        return Ok((ours, true));
+    }
     let id = repo.write_object(ObjectKind::Blob, &merged.data)?;
     Ok((Some((mode, id)), mode_conflict || merged.conflicted))
 }
