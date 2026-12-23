@@ -162,15 +162,7 @@ impl Update {
             for path in &changed {
                 check_merge_path(repo.work_tree(), path)?;
                 if let Some(&(mode, id)) = wanted.get(path) {
-                    let obj = repo.read_object(&id)?;
-                    if obj.kind != ObjectKind::Blob {
-                        return Err(Error::NotABlob(id));
-                    }
-                    if mode == EntryMode::Symlink
-                        && (obj.content.is_empty() || obj.content.contains(&0))
-                    {
-                        return Err(Error::Unsupported("invalid symlink target"));
-                    }
+                    validate_blob(repo, mode, id)?;
                 }
             }
         }
@@ -205,6 +197,16 @@ impl Update {
     }
 
     pub fn apply(mut self, repo: &Repository, current: &Snapshot) -> Result<()> {
+        let path = repo.git_dir().join("index");
+        LockedWrite::prepare_with(&path, |file| {
+            self.apply_files(repo, current)?;
+            file.write_all(&self.index.encode()?)
+                .map_err(Error::at(&path))
+        })?
+        .commit()
+    }
+
+    fn apply_files(&mut self, repo: &Repository, current: &Snapshot) -> Result<()> {
         let work_tree = repo.work_tree();
         for path in &self.changed {
             if current.contains_key(path) {
@@ -219,8 +221,22 @@ impl Update {
             let stat = write_entry(repo, &abs, mode, &id)?;
             self.index.refresh_stat(path, stat);
         }
-        self.index.save(repo)
+        Ok(())
     }
+}
+
+pub(crate) fn validate_blob(repo: &Repository, mode: EntryMode, id: ObjectId) -> Result<()> {
+    if mode == EntryMode::Submodule {
+        return Err(Error::Unsupported("restoring submodules"));
+    }
+    let obj = repo.read_object(&id)?;
+    if obj.kind != ObjectKind::Blob {
+        return Err(Error::NotABlob(id));
+    }
+    if mode == EntryMode::Symlink && (obj.content.is_empty() || obj.content.contains(&0)) {
+        return Err(Error::Unsupported("invalid symlink target"));
+    }
+    Ok(())
 }
 
 /// Diverged merges reject file/directory swaps. Check every parent from the
