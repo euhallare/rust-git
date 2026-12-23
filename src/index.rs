@@ -11,7 +11,7 @@
 //! object id and a 16-bit flags field), then the path, then 1-8 NUL bytes so the
 //! entry length is a multiple of 8. All integers are big-endian.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -196,6 +196,30 @@ impl Index {
             self.entries.remove(&path[..i]);
         }
         self.entries.insert(path, Entry::Resolved(entry));
+    }
+
+    /// Replace selected stages with the source tree's stage zero entries.
+    /// Remove first so both directions of a file/directory swap work.
+    pub(crate) fn replace_selected(
+        &mut self,
+        tree: &crate::checkout::Snapshot,
+        paths: &BTreeSet<Vec<u8>>,
+    ) {
+        for path in paths {
+            self.remove(path);
+        }
+        for path in paths {
+            if let Some(&(mode, id)) = tree.get(path) {
+                self.insert(
+                    path.clone(),
+                    IndexEntry {
+                        mode,
+                        id,
+                        stat: Stat::default(),
+                    },
+                );
+            }
+        }
     }
 
     /// Removes one exact path. Returns whether it was present.

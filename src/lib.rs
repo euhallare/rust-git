@@ -17,6 +17,7 @@ pub mod object;
 pub mod patch;
 pub mod repo;
 mod reset;
+mod restore;
 pub mod revision;
 pub mod status;
 pub mod tree;
@@ -139,6 +140,21 @@ pub fn run(cli: Cli) -> Result<()> {
             }
         }
         Command::Add { paths } => add(&paths),
+        Command::Restore {
+            source,
+            staged,
+            worktree,
+            paths,
+        } => {
+            let repo = Repository::discover(Path::new("."))?;
+            restore::run(
+                &repo,
+                source.as_deref(),
+                staged,
+                worktree || !staged,
+                &paths,
+            )
+        }
         Command::Status { .. } => run_status(),
         Command::Diff {
             cached,

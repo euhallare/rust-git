@@ -85,13 +85,22 @@ pub enum Error {
     #[error("invalid index file: {0}")]
     InvalidIndex(&'static str),
 
-    /// A path given to `add` lies outside the working tree (or inside `.git`).
+    /// A requested path lies outside the working tree (or inside `.git`).
     #[error("path {0:?} is outside the repository or inside .git")]
     PathOutsideRepository(PathBuf),
 
-    /// A path given to `add` doesn't exist and isn't tracked.
+    /// A requested path did not match the available entries.
     #[error("pathspec {0:?} did not match any files")]
     PathspecNoMatch(PathBuf),
+
+    #[error("refusing to remove directory {0:?} without -r")]
+    RecursiveRequired(PathBuf),
+
+    #[error("cannot remove {path:?}: {reason}")]
+    UnsafeRemoval { path: PathBuf, reason: &'static str },
+
+    #[error("cannot restore unmerged path {0:?} from the index")]
+    UnmergedPath(PathBuf),
 
     /// Switching would destroy uncommitted work.
     #[error("local changes would be overwritten by checkout:\n\t{}", .0.join("\n\t"))]
@@ -136,8 +145,8 @@ pub enum Error {
     #[error("no merge in progress (MERGE_HEAD missing)")]
     NoMerge,
 
-    #[error("reset would overwrite local work or an unsafe path: {0:?}")]
-    ResetConflict(PathBuf),
+    #[error("operation would overwrite local work or an unsafe path: {0:?}")]
+    UnsafePath(PathBuf),
 
     #[error("{0:?} is both a revision and a path; use -- to disambiguate")]
     AmbiguousPath(PathBuf),

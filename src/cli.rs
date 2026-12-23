@@ -98,6 +98,25 @@ pub enum Command {
         paths: Vec<PathBuf>,
     },
 
+    /// Restore selected paths from the index or a tree
+    Restore {
+        /// Read from a revision or tree instead of the default source
+        #[arg(short = 's', long, value_name = "TREE")]
+        source: Option<String>,
+
+        /// Restore index entries (defaults to HEAD as source)
+        #[arg(short = 'S', long)]
+        staged: bool,
+
+        /// Restore working files (default without --staged)
+        #[arg(short = 'W', long)]
+        worktree: bool,
+
+        /// Files or directories to restore
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
+
     /// Show staged, unstaged and untracked changes (short format)
     Status {
         /// Short format (the default; accepted for compatibility with git)

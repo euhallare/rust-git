@@ -1,5 +1,6 @@
 //! Staging: reading files from the working directory into the index.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -258,4 +259,81 @@ pub(crate) fn join_rel(prefix: &[u8], name: &[u8]) -> Vec<u8> {
     }
     path.extend_from_slice(name);
     path
+}
+
+// Paths sort before their descendants. A tracked file being replaced
+// by a directory will already be in the removal set.
+pub(crate) fn parents_exist(
+    root: &Path,
+    path: &[u8],
+    removing: &BTreeSet<Vec<u8>>,
+) -> Result<bool> {
+    for (i, &c) in path.iter().enumerate() {
+        if c != b'/' {
+            continue;
+        }
+        let prefix = &path[..i];
+        if removing.contains(prefix) {
+            return Ok(false);
+        }
+        let rel = Path::new(OsStr::from_bytes(prefix));
+        let abs = root.join(rel);
+        match abs.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => (),
+            Ok(_) => return Err(Error::UnsafePath(rel.to_owned())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(Error::at(&abs)(e)),
+        }
+    }
+    Ok(true)
+}
+
+/// Match literal filenames and entire directories, including the root.
+/// Validate every argument even if an earlier one covered the same subtree.
+pub(crate) fn select_paths<'a>(
+    repo: &Repository,
+    args: &[PathBuf],
+    candidates: impl Iterator<Item = &'a [u8]>,
+    recursive: bool,
+) -> Result<BTreeSet<Vec<u8>>> {
+    let cwd = std::env::current_dir().map_err(Error::at(Path::new(".")))?;
+    let candidates: BTreeSet<_> = candidates.collect();
+    let mut selected = BTreeSet::new();
+    for arg in args {
+        if arg.as_os_str().is_empty() {
+            return Err(Error::PathspecNoMatch(arg.clone()));
+        }
+        let rel = relative_path(repo, &cwd, arg)?;
+        let name = rel.as_os_str().as_bytes();
+        // Exact paths and the prefix ending in '/' are separate ranges:
+        // e.g. "sub.txt" sorts between "sub" and "sub/file".
+        let directory_only = arg.as_os_str().as_bytes().ends_with(b"/");
+        let exact = candidates.get(name).copied().filter(|_| !directory_only);
+        let mut prefix = name.to_vec();
+        if !prefix.is_empty() {
+            prefix.push(b'/');
+        }
+        let descendants = candidates
+            .range(prefix.as_slice()..)
+            .copied()
+            .take_while(|p| p.starts_with(&prefix));
+        let mut matched = false;
+        for path in exact.into_iter().chain(descendants) {
+            if path != name && !recursive {
+                return Err(Error::RecursiveRequired(arg.clone()));
+            }
+            if path
+                .split(|&c| c == b'/')
+                .any(|p| matches!(p, b"" | b"." | b".." | b".git"))
+            {
+                return Err(Error::InvalidIndex("unsafe path component"));
+            }
+            selected.insert(path.to_vec());
+            matched = true;
+        }
+        if !matched {
+            return Err(Error::PathspecNoMatch(arg.clone()));
+        }
+    }
+    Ok(selected)
 }
