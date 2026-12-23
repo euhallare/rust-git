@@ -13,6 +13,9 @@ fn run(root: &Path, bin: &str, args: &[&str], success: bool) -> Output {
     let out = Command::new(bin)
         .args(args)
         .current_dir(root)
+        .env_clear()
+        .env("GIT_EDITOR", "true")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_AUTHOR_NAME", "Ada")
         .env("GIT_AUTHOR_EMAIL", "ada@example.com")
         .env("GIT_AUTHOR_DATE", "1700000000 +0000")
@@ -480,4 +483,230 @@ fn repeated_lines_align_like_git() {
     run(repo.path(), MINI, &["merge", "feature"], false);
     run(other.path(), GIT, &["merge", "feature"], false);
     compare(repo.path(), other.path());
+}
+
+fn compare_recovery(a: &Path, b: &Path) {
+    compare(a, b);
+    for name in ["ORIG_HEAD", "MERGE_HEAD", "MERGE_MSG"] {
+        let state = |r: &Path| fs::read(r.join(".git").join(name)).ok();
+        assert_eq!(state(a), state(b), "{name}");
+    }
+    git(a, &["fsck", "--strict"]);
+}
+
+#[test]
+fn abort_restores_all_conflict_kinds_and_preserves_unrelated_edits() {
+    for partial in [false, true] {
+        let repo = conflicts();
+        let r = repo.path();
+        put(r, "local", b"base");
+        commit(r, "local file");
+        put(r, "local", b"unrelated unstaged edit");
+        put(r, "untracked", b"mine");
+        let other = copy(r);
+        for (root, bin) in [(r, MINI), (other.path(), GIT)] {
+            run(root, bin, &["merge", "feature"], false);
+            if partial {
+                put(root, "dir/text", b"resolved");
+                fs::remove_file(root.join("ud")).unwrap();
+                run(root, bin, &["add", "dir/text", "ud"], true);
+            }
+            run(root, bin, &["merge", "--abort"], true);
+        }
+        compare_recovery(r, other.path());
+        assert_eq!(
+            fs::read(r.join("local")).unwrap(),
+            b"unrelated unstaged edit"
+        );
+        assert_eq!(fs::read(r.join("untracked")).unwrap(), b"mine");
+        refused(r, &["merge", "--abort"]);
+    }
+}
+
+#[test]
+fn abort_undoes_clean_edits_and_deletions_even_without_orig_head() {
+    let repo = diverge(
+        |r| {
+            put(r, "f", b"base");
+            put(r, "removed", b"original");
+            put(r, "edit", b"original");
+        },
+        |r| put(r, "f", b"ours"),
+        |r| {
+            put(r, "f", b"theirs");
+            put(r, "edit", b"changed");
+            fs::remove_file(r.join("removed")).unwrap();
+        },
+    );
+    let r = repo.path();
+    // Merge separately so Git's stat cache refers to the working files
+    // in its own repository when checking staged edits during abort.
+    let other = copy(r);
+    for (root, bin) in [(r, MINI), (other.path(), GIT)] {
+        run(root, bin, &["merge", "feature"], false);
+        fs::remove_file(root.join(".git/ORIG_HEAD")).unwrap();
+        run(root, bin, &["merge", "--abort"], true);
+    }
+    compare_recovery(r, other.path());
+}
+
+#[test]
+fn abort_refuses_edits_after_staging_and_retries_after_locks_clear() {
+    let repo = conflicts();
+    let r = repo.path();
+    run(r, MINI, &["merge", "feature"], false);
+    put(r, "dir/text", b"resolved");
+    mini(r, &["add", "dir/text"]);
+    put(r, "dir/text", b"more work");
+    let other = copy(r);
+    run(other.path(), GIT, &["merge", "--abort"], false);
+    refused(r, &["merge", "--abort"]);
+    put(r, "dir/text", b"resolved");
+    for name in [
+        "index.lock",
+        "ORIG_HEAD.lock",
+        "MERGE_HEAD.lock",
+        "refs/heads/main.lock",
+    ] {
+        let lock = r.join(".git").join(name);
+        fs::write(&lock, b"held").unwrap();
+        refused(r, &["merge", "--abort"]);
+        fs::remove_file(lock).unwrap();
+    }
+    mini(r, &["merge", "--abort"]);
+    assert_eq!(fs::read(r.join("dir/text")).unwrap(), b"top\nours\ntail");
+}
+
+#[test]
+fn continue_uses_saved_message_and_preserves_pending_state_on_failure() {
+    let repo = conflicts();
+    let r = repo.path();
+    let other = copy(r);
+    for (root, bin) in [(r, MINI), (other.path(), GIT)] {
+        run(
+            root,
+            bin,
+            &["merge", "-m", "Custom title\n\nMore detail", "feature"],
+            false,
+        );
+        if bin == MINI {
+            refused(root, &["merge", "--continue"]);
+            refused(root, &["reset", "--soft", "HEAD~1"]);
+        }
+        put(root, "dir/text", b"resolved");
+        put(root, "aa", b"chosen");
+        fs::remove_file(root.join("ud")).unwrap();
+        fs::remove_file(root.join("du")).unwrap();
+        run(root, bin, &["add", "."], true);
+        if bin == MINI {
+            refused(root, &["reset", "--soft"]);
+            let msg = root.join(".git/MERGE_MSG");
+            let saved = fs::read(&msg).unwrap();
+            fs::write(&msg, b"\n# empty\n").unwrap();
+            refused(root, &["merge", "--continue"]);
+            fs::write(&msg, saved).unwrap();
+            let lock = root.join(".git/refs/heads/main.lock");
+            fs::write(&lock, b"held").unwrap();
+            refused(root, &["merge", "--continue"]);
+            fs::remove_file(lock).unwrap();
+        }
+        run(root, bin, &["merge", "--continue"], true);
+    }
+    completed(r, other.path());
+    compare_recovery(r, other.path());
+    refused(r, &["merge", "--continue"]);
+}
+
+#[test]
+fn continue_on_git_merge_allows_same_tree_as_head() {
+    let repo = diverge(
+        |r| put(r, "f", b"base"),
+        |r| put(r, "f", b"ours"),
+        |r| put(r, "f", b"theirs"),
+    );
+    let r = repo.path();
+    run(r, GIT, &["merge", "feature"], false);
+    let other = copy(r);
+    for (root, bin) in [(r, MINI), (other.path(), GIT)] {
+        put(root, "f", b"ours");
+        run(root, bin, &["add", "f"], true);
+        run(root, bin, &["merge", "--continue"], true);
+    }
+    completed(r, other.path());
+}
+
+#[test]
+fn path_reset_preserves_pending_merge_and_whole_resets_end_it() {
+    let repo = conflicts();
+    let r = repo.path();
+    run(r, MINI, &["merge", "feature"], false);
+    let other = copy(r);
+    for args in [
+        &["reset", "--", "dir"][..],
+        &["reset", "HEAD", "du", "clean"],
+    ] {
+        mini(r, args);
+        git(other.path(), args);
+        compare_recovery(r, other.path());
+        assert!(r.join(".git/MERGE_HEAD").exists());
+    }
+    for mode in ["--mixed", "--hard"] {
+        let a = copy(r);
+        let b = copy(r);
+        mini(a.path(), &["reset", mode]);
+        git(b.path(), &["reset", mode]);
+        compare_recovery(a.path(), b.path());
+        assert!(!a.path().join(".git/MERGE_HEAD").exists());
+    }
+}
+
+#[test]
+fn invalid_recovery_combinations_and_missing_state_are_rejected() {
+    let repo = conflicts();
+    let r = repo.path();
+    refused(r, &["merge", "--abort"]);
+    refused(r, &["merge", "--continue"]);
+    run(r, MINI, &["merge", "feature"], false);
+    for flag in ["--abort", "--continue"] {
+        for arg in ["--no-ff", "feature", "--message=test"] {
+            refused(r, &["merge", flag, arg]);
+        }
+    }
+    refused(r, &["merge", "--abort", "--continue"]);
+    put(r, ".git/MERGE_HEAD", b"invalid\n");
+    refused(r, &["merge", "--abort"]);
+    refused(r, &["merge", "--continue"]);
+}
+
+#[test]
+fn recovery_rejects_linked_messages_and_redacts_malformed_metadata() {
+    let repo = conflicts();
+    let r = repo.path();
+    run(r, MINI, &["merge", "feature"], false);
+    mini(r, &["add", "."]);
+    // Synthetic fixture only. A linked message must never become commit data.
+    let outside = tempdir().unwrap();
+    put(outside.path(), "message", b"private-fixture");
+    fs::remove_file(r.join(".git/MERGE_MSG")).unwrap();
+    symlink(outside.path().join("message"), r.join(".git/MERGE_MSG")).unwrap();
+    refused(r, &["merge", "--continue"]);
+    fs::remove_file(r.join(".git/MERGE_MSG")).unwrap();
+    put(r, ".git/MERGE_MSG", b"normal");
+    put(r, ".git/MERGE_HEAD", b"private-fixture");
+    let output = run(r, MINI, &["merge", "--continue"], false);
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("private-fixture"));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn abort_with_only_unresolved_files_restores_untouched_versions() {
+    let repo = conflicts();
+    let r = repo.path();
+    let other = copy(r);
+    for (root, bin) in [(r, MINI), (other.path(), GIT)] {
+        run(root, bin, &["merge", "feature"], false);
+        put(root, "dir/text", b"unfinished resolution");
+        run(root, bin, &["merge", "--abort"], true);
+    }
+    compare_recovery(r, other.path());
 }
