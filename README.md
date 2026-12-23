@@ -24,6 +24,9 @@ Built as a learning project: no Git libraries, only `sha1`, `flate2` and `hex` f
 | `rev-parse [--short\|--abbrev-ref] <rev>...` | Resolve `HEAD~2`, `main^2`, tags and abbreviated ids |
 | `merge-base [--all] <a> <b>` | Best common ancestor(s), including criss-cross histories |
 | `merge [--no-ff] [-m msg] <rev>` | Fast-forward, force a merge commit, or three-way merge diverged histories |
+| `merge --abort` / `merge --continue` | Abandon a conflicted merge or commit its resolution with the saved message |
+| `reset [--soft\|--mixed\|--hard] [<rev>]` | Move the current tip and optionally restore the index and tracked files |
+| `reset [<rev>] -- <path>...` | Restore selected index entries without moving HEAD or editing files |
 | `checkout [-b] <branch\|commit-id>` | Switch snapshots; refuses to overwrite local changes |
 
 ## Merging diverged branches
@@ -44,15 +47,48 @@ To choose deletion, remove the file before staging its path.
 mini-git status
 # Resolve each conflicted path, then stage it, including deletions.
 mini-git add path/to/file
-mini-git commit -m "Merge feature"
+mini-git merge --continue
 ```
 
 Short status shows `UU` for both modified, `AA` for both added, `UD` for
 deleted by them, and `DU` for deleted by us. `diff` identifies unmerged paths
 without printing a combined patch. Use `git ls-files -u` to inspect the
 available index stages (1 base, 2 ours, 3 theirs). The merge target and
-message are recorded in `.git/MERGE_HEAD` and `.git/MERGE_MSG` until commit
-succeeds. Another merge or checkout is blocked while the merge is pending.
+message are recorded in `.git/MERGE_HEAD` and `.git/MERGE_MSG`. Use
+`merge --continue` to commit the saved message without opening an editor,
+or `commit -m "Merge feature"` to supply a new one. Both create a two-parent
+commit, even if you keep the original HEAD tree.
+
+Use `mini-git merge --abort` to abandon the merge. It restores conflicted
+files and undoes clean merge changes while preserving unrelated unstaged
+edits. Save any resolutions you want to keep first. If you edit a staged
+resolution again, abort can refuse to overwrite it. Another merge or checkout
+is blocked while the merge is pending.
+
+## Reset
+
+| Command | Current tip | Index | Working files |
+|---|---|---|---|
+| `mini-git reset --soft HEAD~1` | Move back one commit | Keep | Keep |
+| `mini-git reset HEAD~1` | Move back one commit | Restore from target | Keep |
+| `mini-git reset --hard HEAD~1` | Move back one commit | Restore from target | Restore tracked files |
+| `mini-git reset -- src/file.rs` | Keep | Unstage just this path | Keep |
+
+The default is `--mixed` with target `HEAD`. Use `reset -- name` for a path
+and `reset name --` for a revision when both exist. Directories include
+their descendants. Paths are literal, without wildcard expansion by mini-git.
+
+**Hard reset discards staged and unstaged changes to tracked files**, even
+with no revision argument. Mini-git refuses to overwrite obstructing untracked
+files or follow unsafe parent symlinks. Git can remove untracked obstructions.
+A whole mixed or hard reset ends a pending merge. Mixed reset leaves the
+working files, including any conflict markers, in place. A path reset leaves
+the merge pending. Soft reset is blocked during a merge.
+
+A whole reset or merge saves the previous tip as `ORIG_HEAD` when one
+exists. Inspect it with `mini-git rev-parse ORIG_HEAD`. It records one commit,
+does not preserve uncommitted edits, and can be replaced by the next operation.
+Reset keeps the current branch checked out or preserves detached HEAD.
 
 ## How it is verified
 
@@ -64,6 +100,7 @@ Every feature is tested differentially against the real `git` binary:
 - **Output parity:** `log`, `ls-tree`, `status` and `diff` output is byte-identical to git's (`diff` is compared with `git diff --no-indent-heuristic`, including thousands of randomized edits; `MINI_GIT_FUZZ_ROUNDS=5000 cargo test --release --test diff` runs it harder).
 - **Revisions, branches and merges:** `rev-parse` agrees with git on ~55 spellings (suffix chains, tags, nested branch names, ambiguous abbreviations); `merge` runs side by side with git on identical copies of a repository and must produce the same commit ids, index and work tree; merge bases and ancestry are checked against git on random commit graphs, including criss-crosses.
 - **Three-way merges:** `cargo test --test three_way_merge` compares merged files, conflict markers, index stages, porcelain status, and resolved commits with Git. It also checks that refused merges preserve local work.
+- **Reset and recovery:** `cargo test --test reset --test three_way_merge` compares refs, index stages, working files, and recovered merge commits with Git in temporary repositories.
 - **Failure paths:** corrupt objects, bad ids, empty messages, missing identity and unsafe checkouts are all covered.
 
 ```bash
@@ -109,4 +146,4 @@ Loose objects only (no packfiles), `.gitignore` without POSIX classes or the glo
 Three-way merges require a single best common ancestor. They compare paths
 without rename detection and reject file/directory collisions, incompatible
 concurrent type changes, and submodule changes. Octopus merges, custom merge
-drivers, combined diffs, `merge --abort`, and `merge --continue` are unsupported.
+drivers, combined diffs, and autostash are unsupported.
