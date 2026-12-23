@@ -94,8 +94,8 @@ deleting it. Test these operations only in disposable repositories.
 
 - [x] Check all selected paths, required blobs, parent symlinks, directory
       transitions, and index locks before the first destructive write.
-- [x] Protect unrelated untracked and ignored files. Refuse unsafe
-      obstructions and document any intentional differences from Git.
+- [x] Match Git when restoring over an untracked file or a conflicting
+      file entry in the index. Protect unrelated untracked and ignored files.
 - [x] Reserve index updates with `LockedWrite`. Verify that preflight
       failures leave the raw index, worktree, refs, and merge state intact.
       Document the limits of recovery from mid-operation I/O failures.
@@ -120,13 +120,17 @@ deleting it. Test these operations only in disposable repositories.
   default staged restore needs an existing HEAD.
 - An already missing working file can be removed from the index, including
   a staged addition. An unmerged entry can be resolved by deletion.
-- Restore protects obstructing untracked files and refuses to remove an
-  unselected index ancestor during a file/directory swap. Git can overwrite
-  these paths in some cases. Select the entire transition explicitly.
+- Like Git, a working-tree restore can replace an untracked file at the
+  selected path or a regular file blocking a directory. Restoring a child
+  into the index replaces a conflicting ancestor entry. With `--staged`
+  alone, the working file stays untouched.
+- Mini-git still refuses to follow parent symlinks or delete untracked
+  children to replace a directory. Hard reset and merge abort retain
+  their own overwrite checks.
 - Preflight refusals preserve working files and the raw index. Index updates
   use a lock and rename. A disk failure during application can still leave
   partial working-tree changes.
-- The two new suites contain 18 tests. Their Git subprocesses run with a
+- The two new suites contain 22 tests. Their Git subprocesses run with a
   cleared environment, synthetic identities, and isolated configuration.
 
 ## Acceptance checks
@@ -147,7 +151,7 @@ deleting it. Test these operations only in disposable repositories.
 |---|---|
 | `cargo fmt --check` | Passed |
 | `cargo clippy --all-targets -- -D warnings` | Passed |
-| `cargo test --all-targets` | 192 passed, 0 failed |
+| `cargo test --all-targets` | 196 passed, 0 failed |
 
 ## Deferred scope
 
