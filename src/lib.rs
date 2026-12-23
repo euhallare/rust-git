@@ -19,6 +19,7 @@ pub mod repo;
 mod reset;
 mod restore;
 pub mod revision;
+mod rm;
 pub mod status;
 pub mod tree;
 pub mod worktree;
@@ -154,6 +155,15 @@ pub fn run(cli: Cli) -> Result<()> {
                 worktree || !staged,
                 &paths,
             )
+        }
+        Command::Rm {
+            cached,
+            recursive,
+            force,
+            paths,
+        } => {
+            let repo = Repository::discover(Path::new("."))?;
+            rm::run(&repo, cached, recursive, force, &paths)
         }
         Command::Status { .. } => run_status(),
         Command::Diff {
