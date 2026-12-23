@@ -29,6 +29,7 @@ pub struct Side {
 }
 
 /// A path that differs, with its old and new state (`None` = absent).
+/// Two absent sides denote an unmerged path without a stage zero comparison.
 #[derive(Debug)]
 pub struct FilePair {
     pub path: Vec<u8>,
@@ -61,6 +62,9 @@ pub fn collect(repo: &Repository, cached: bool, filters: &[Vec<u8>]) -> Result<V
         for (path, entry) in index.iter() {
             both.entry(path.to_vec()).or_default().1 = Some((entry.mode, entry.id));
         }
+        for (path, _) in index.conflicts() {
+            both.remove(path);
+        }
         for (path, (old, new)) in both {
             if old == new || !selected(&path) {
                 continue;
@@ -88,6 +92,18 @@ pub fn collect(repo: &Repository, cached: bool, filters: &[Vec<u8>]) -> Result<V
             let old = load(repo, entry.mode, entry.id)?;
             push_pair(&mut pairs, path.to_vec(), Some(old), new);
         }
+    }
+    if index.conflicts().next().is_some() {
+        for (path, _) in index.conflicts() {
+            if selected(path) {
+                pairs.push(FilePair {
+                    path: path.to_vec(),
+                    old: None,
+                    new: None,
+                });
+            }
+        }
+        pairs.sort_by(|a, b| a.path.cmp(&b.path));
     }
     Ok(pairs)
 }
@@ -128,6 +144,11 @@ fn push_pair(pairs: &mut Vec<FilePair>, path: Vec<u8>, old: Option<Side>, new: O
 
 /// Writes one file's diff in `git diff` format.
 pub fn write_pair<W: Write>(out: &mut W, pair: &FilePair, context: usize) -> io::Result<()> {
+    if pair.old.is_none() && pair.new.is_none() {
+        out.write_all(b"* Unmerged path ")?;
+        out.write_all(&quote_path_with(&pair.path, false))?;
+        return out.write_all(b"\n");
+    }
     let name_a = label(b"a/", &pair.path);
     let name_b = label(b"b/", &pair.path);
     out.write_all(b"diff --git ")?;
