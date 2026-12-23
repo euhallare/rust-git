@@ -59,6 +59,23 @@ pub struct StashApply {
 /// Supported subcommands (one more per milestone).
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Replay the current branch onto an upstream commit
+    Rebase {
+        /// Edit the order and actions before replaying
+        #[arg(short = 'i', long, requires = "upstream")]
+        interactive: bool,
+        /// Resume after staging a resolution
+        #[arg(long="continue",conflicts_with_all=["upstream","skip","abort"])]
+        resume: bool,
+        /// Discard the stopped step and advance
+        #[arg(long,conflicts_with_all=["upstream","abort"])]
+        skip: bool,
+        /// Restore the original branch and tracked files
+        #[arg(long, conflicts_with = "upstream")]
+        abort: bool,
+        #[arg(required_unless_present_any=["resume","abort","skip"])]
+        upstream: Option<String>,
+    },
     /// Save tracked edits or restore a stash (defaults to push)
     Stash {
         #[command(subcommand)]
