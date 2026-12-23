@@ -14,6 +14,8 @@ Built as a learning project: no Git libraries, only `sha1`, `flate2` and `hex` f
 | `hash-object [-w] <file>` | Hash a file as a blob, optionally storing it |
 | `cat-file (-p\|-t\|-s) <id>` | Print an object's content, type or size |
 | `add <path>...` | Stage files, directories or deletions (writes the v2 index) |
+| `restore [-s <source>] [-S] [-W] [--] <path>...` | Restore selected index entries or working files |
+| `rm [-r] [-f] [--cached] [--] <path>...` | Stage tracked deletions and optionally keep working files |
 | `write-tree` | Write the index as nested tree objects |
 | `ls-tree [-r] [--name-only] <id>` | List a tree |
 | `status` | Short-format status: staged, unstaged and untracked (also `-s`, `--porcelain`) |
@@ -28,6 +30,37 @@ Built as a learning project: no Git libraries, only `sha1`, `flate2` and `hex` f
 | `reset [--soft\|--mixed\|--hard] [<rev>]` | Move the current tip and optionally restore the index and tracked files |
 | `reset [<rev>] -- <path>...` | Restore selected index entries without moving HEAD or editing files |
 | `checkout [-b] <branch\|commit-id>` | Switch snapshots; refuses to overwrite local changes |
+
+## Restoring and removing files
+
+If you stage a file and then edit it again, these commands recover different
+versions. Neither command moves HEAD or changes `ORIG_HEAD`.
+
+| Command | Effect |
+|---|---|
+| `mini-git restore -- file` | Discard unstaged edits and recover the staged version. |
+| `mini-git restore --staged -- file` | Unstage the file by restoring its HEAD entry. Keep working edits. |
+| `mini-git restore -SW -- file` | Replace both the index entry and the working file with HEAD. |
+| `mini-git restore --source=HEAD~1 -- file` | Copy an older version to the working tree only. |
+| `mini-git rm -- file` | Remove the tracked file and stage its deletion. |
+| `mini-git rm --cached -- file` | Stop tracking the file but keep it on disk. |
+| `mini-git rm -r -- dir` | Remove tracked descendants, leaving untracked neighbors alone. |
+
+`--source` (`-s`) accepts a commit, a tag pointing to a commit, or a tree ID.
+`--staged` (`-S`) and `--worktree` (`-W`) can be combined. **Restore can
+discard edits or delete tracked files that are absent from the source.**
+Mini-git refuses to overwrite untracked obstructions or discard a staged
+ancestor outside the selection. Select the whole path for a file/directory swap.
+
+Ordinary `rm` protects modified files and staged changes. For a file still
+on disk, `--cached` requires the staged version to match HEAD or the working
+file. `--force` (`-f`) overrides content checks, including protection for a
+version that exists only in the index. Directory removal still requires `-r`.
+
+Both commands take literal paths relative to the current directory. Use
+`--` before names starting with a dash. During a merge, plain `restore`
+rejects an unmerged path. Use `restore --staged` to take its HEAD entry
+or `rm` to resolve by deletion. The merge remains pending.
 
 ## Merging diverged branches
 
@@ -101,6 +134,7 @@ Every feature is tested differentially against the real `git` binary:
 - **Revisions, branches and merges:** `rev-parse` agrees with git on ~55 spellings (suffix chains, tags, nested branch names, ambiguous abbreviations); `merge` runs side by side with git on identical copies of a repository and must produce the same commit ids, index and work tree; merge bases and ancestry are checked against git on random commit graphs, including criss-crosses.
 - **Three-way merges:** `cargo test --test three_way_merge` compares merged files, conflict markers, index stages, porcelain status, and resolved commits with Git. It also checks that refused merges preserve local work.
 - **Reset and recovery:** `cargo test --test reset --test three_way_merge` compares refs, index stages, working files, and recovered merge commits with Git in temporary repositories.
+- **Restore and removal:** `cargo test --test restore --test rm` checks file bytes, modes, symlink targets, index stages, conflict handling, and refusal cases against disposable Git repositories.
 - **Failure paths:** corrupt objects, bad ids, empty messages, missing identity and unsafe checkouts are all covered.
 
 ```bash
