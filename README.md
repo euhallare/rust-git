@@ -23,7 +23,8 @@ Built as a learning project: no Git libraries, only `sha1`, `flate2` and `hex` f
 | `commit -m <msg>` | Commit the index and advance the branch |
 | `log [--oneline] [-n N] [rev]` | Walk history from any revision (date-ordered graph walk, handles merges) |
 | `branch [-d\|-D\|-m] [name [start]]` | List, create, delete (with merged check) and rename branches |
-| `rev-parse [--short\|--abbrev-ref] <rev>...` | Resolve `HEAD~2`, `main^2`, tags and abbreviated ids |
+| `reflog [show] [-n N] [ref]` | Show recent updates to HEAD or a local branch |
+| `rev-parse [--short\|--abbrev-ref] <rev>...` | Resolve `HEAD@{1}`, `HEAD~2`, `main^2`, tags and abbreviated ids |
 | `merge-base [--all] <a> <b>` | Best common ancestor(s), including criss-cross histories |
 | `merge [--no-ff] [-m msg] <rev>` | Fast-forward, force a merge commit, or three-way merge diverged histories |
 | `merge --abort` / `merge --continue` | Abandon a conflicted merge or commit its resolution with the saved message |
@@ -128,6 +129,32 @@ exists. Inspect it with `mini-git rev-parse ORIG_HEAD`. It records one commit,
 does not preserve uncommitted edits, and can be replaced by the next operation.
 Reset keeps the current branch checked out or preserves detached HEAD.
 
+## Recover a previous tip
+
+After an accidental reset, inspect the local HEAD log and save the desired
+commit on a new branch. For example, if the reset was the latest update
+and the previous entry shows the commit you want, run
+
+```sh
+mini-git reflog -n 5
+mini-git rev-parse 'HEAD@{1}'
+mini-git branch rescue 'HEAD@{1}'
+```
+
+Creating `rescue` leaves HEAD, the index and working files alone. Selector
+numbers change with each update. Reflogs cannot recover discarded
+uncommitted edits.
+
+`HEAD@{0}` is the latest recorded HEAD value. Checkouts appear in the HEAD
+log, while `mini-git reflog show main` lists updates to main. Use
+`main@{1}` or `refs/heads/main@{1}` for its previous tip. Append parent
+steps as usual, for example `mini-git log 'main@{1}~1'`.
+
+Mini-git reads and writes loose Git reflogs under `.git/logs`. An existing
+repository starts recording on the next update if it has no log. Numeric
+selectors require recorded history. Date selectors, implicit `@{N}`,
+expiration and pruning are unsupported.
+
 ## How it is verified
 
 Every feature is tested differentially against the real `git` binary:
@@ -138,6 +165,7 @@ Every feature is tested differentially against the real `git` binary:
 - **Output parity:** `log`, `ls-tree`, `status` and `diff` output is byte-identical to git's (`diff` is compared with `git diff --no-indent-heuristic`, including thousands of randomized edits; `MINI_GIT_FUZZ_ROUNDS=5000 cargo test --release --test diff` runs it harder).
 - **Revisions, branches and merges:** `rev-parse` agrees with git on ~55 spellings (suffix chains, tags, nested branch names, ambiguous abbreviations); `merge` runs side by side with git on identical copies of a repository and must produce the same commit ids, index and work tree; merge bases and ancestry are checked against git on random commit graphs, including criss-crosses.
 - **Three-way merges:** `cargo test --test three_way_merge` compares merged files, conflict markers, index stages, porcelain status, and resolved commits with Git. It also checks that refused merges preserve local work.
+- **Reflogs:** `cargo test --test reflog` compares log bytes, displayed entries and recovery operations against Git. It also tests corrupt records and lock failures.
 - **Reset and recovery:** `cargo test --test reset --test three_way_merge` compares refs, index stages, working files, and recovered merge commits with Git in temporary repositories.
 - **Restore and removal:** `cargo test --test restore --test rm` checks file bytes, modes, symlink targets, index stages, conflict handling, and refusal cases against disposable Git repositories.
 - **Failure paths:** corrupt objects, bad ids, empty messages, missing identity and unsafe checkouts are all covered.
@@ -180,7 +208,7 @@ worktree.rs  index.rs      checkout.rs    history.rs
 
 ## Limitations
 
-Loose objects only (no packfiles), `.gitignore` without POSIX classes or the global ignore file, `status` without rename detection or the long format, `diff` without Git's indent heuristic, rename detection or the speed heuristics for huge edit scripts, no `@{...}` or `^{type}` revision syntax, no packed refs, no reflogs (so a detached `HEAD` is always shown as "detached at"), no remotes, index v2 only, abbreviated ids only resolve loose objects, UTC default timezone. Unix only.
+Loose objects only (no packfiles), `.gitignore` without POSIX classes or the global ignore file, `status` without rename detection or the long format, `diff` without Git's indent heuristic, rename detection or the speed heuristics for huge edit scripts, no `^{type}` revision syntax, no packed refs, numeric reflog selectors only, no remotes, index v2 only, abbreviated ids only resolve loose objects, UTC default timezone. Unix only.
 
 Three-way merges require a single best common ancestor. They compare paths
 without rename detection and reject file/directory collisions, incompatible
