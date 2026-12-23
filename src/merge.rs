@@ -182,6 +182,58 @@ fn begin(repo: &Repository, theirs: ObjectId, msg: &[u8]) -> Result<()> {
 
 const STATE: [&str; 4] = ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"];
 
+/// Avoid following unexpected links or losing an autostash we cannot apply.
+pub(crate) fn check_cleanup(repo: &Repository) -> Result<()> {
+    if repo
+        .git_dir()
+        .join("MERGE_AUTOSTASH")
+        .symlink_metadata()
+        .is_ok()
+    {
+        return Err(Error::Unsupported("merge autostash"));
+    }
+    repo.check_lock("index")?;
+    repo.check_lock("HEAD")?;
+    for name in STATE {
+        repo.check_lock(name)?;
+        let path = repo.git_dir().join(name);
+        match path.symlink_metadata() {
+            Ok(meta) if !meta.is_file() => return Err(Error::Unsupported("non-file merge state")),
+            Ok(_) => (),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => (),
+            Err(err) => return Err(Error::at(&path)(err)),
+        }
+    }
+    Ok(())
+}
+
+fn require_pending(repo: &Repository) -> Result<()> {
+    check_cleanup(repo)?;
+    let target = pending(repo)?.ok_or(Error::NoMerge)?;
+    repo.read_commit(&target)?;
+    repo.head_commit()?.ok_or(Error::NoCommits)?;
+    Ok(())
+}
+
+/// HEAD has not moved during a conflict. This also recovers older merges
+/// which did not record ORIG_HEAD.
+pub fn abort(repo: &Repository) -> Result<()> {
+    require_pending(repo)?;
+    crate::reset::abort(repo)
+}
+
+pub(crate) fn saved_message(repo: &Repository) -> Result<String> {
+    require_pending(repo)?;
+    Index::load(repo)?.ensure_resolved()?;
+    let path = repo.git_dir().join("MERGE_MSG");
+    let text = fs::read_to_string(&path).map_err(Error::at(&path))?;
+    Ok(text
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
 pub(crate) fn finish(repo: &Repository) -> Result<()> {
     // Git also creates MERGE_MODE and AUTO_MERGE when it starts the merge.
     for name in STATE {
