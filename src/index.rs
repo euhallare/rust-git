@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! "DIRC" | version (u32 = 2) | entry count (u32)
-//! entry*   (sorted by path bytes)
+//! entry*   (sorted by path bytes, then stage)
 //! extensions*                 (optional; skipped on read, dropped on write)
 //! SHA-1 of everything above   (20 bytes)
 //! ```
@@ -76,13 +76,22 @@ pub struct IndexEntry {
     pub id: ObjectId,
 }
 
+/// Nonzero stages, in Git order: base, ours, theirs. A deleted side is absent.
+pub(crate) type Stages = [Option<IndexEntry>; 3];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Entry {
+    Resolved(IndexEntry),
+    Unmerged(Box<Stages>),
+}
+
 /// The staging area: a flat, path-sorted map of every tracked file.
 ///
 /// Keys are full paths such as `src/util/mod.rs`. A `BTreeMap` over raw bytes
 /// gives exactly the order Git requires (plain byte order, *not* tree order).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Index {
-    entries: BTreeMap<Vec<u8>, IndexEntry>,
+    entries: BTreeMap<Vec<u8>, Entry>,
 }
 
 impl Index {
@@ -111,11 +120,26 @@ impl Index {
         self.entries.is_empty()
     }
 
-    /// Every entry in path order.
+    /// Stage zero entries in path order.
     pub fn iter(&self) -> impl Iterator<Item = (&[u8], &IndexEntry)> {
-        self.entries
-            .iter()
-            .map(|(path, entry)| (path.as_slice(), entry))
+        self.entries.iter().filter_map(|(path, entry)| match entry {
+            Entry::Resolved(e) => Some((path.as_slice(), e)),
+            Entry::Unmerged(_) => None,
+        })
+    }
+
+    pub(crate) fn conflicts(&self) -> impl Iterator<Item = (&[u8], &Stages)> {
+        self.entries.iter().filter_map(|(path, entry)| match entry {
+            Entry::Resolved(_) => None,
+            Entry::Unmerged(stages) => Some((path.as_slice(), stages.as_ref())),
+        })
+    }
+
+    pub(crate) fn ensure_resolved(&self) -> Result<()> {
+        if self.conflicts().next().is_some() {
+            return Err(Error::Unmerged);
+        }
+        Ok(())
     }
 
     /// Whether any entry lives below the directory `dir`.
@@ -128,9 +152,12 @@ impl Index {
             .is_some_and(|(key, _)| key.starts_with(&prefix))
     }
 
-    /// The entry for an exact path.
+    /// The stage zero entry for an exact path.
     pub fn get(&self, path: &[u8]) -> Option<&IndexEntry> {
-        self.entries.get(path)
+        match self.entries.get(path)? {
+            Entry::Resolved(e) => Some(e),
+            Entry::Unmerged(_) => None,
+        }
     }
 
     /// Stages `entry` at `path`, resolving file/directory conflicts like Git:
@@ -146,7 +173,7 @@ impl Index {
         for i in slashes {
             self.entries.remove(&path[..i]);
         }
-        self.entries.insert(path, entry);
+        self.entries.insert(path, Entry::Resolved(entry));
     }
 
     /// Removes one exact path. Returns whether it was present.
@@ -170,11 +197,12 @@ impl Index {
 
     /// Writes the index as nested tree objects and returns the root tree id.
     pub fn write_tree(&self, repo: &Repository) -> Result<ObjectId> {
+        self.ensure_resolved()?;
         let mut root = Node::default();
-        for (path, entry) in &self.entries {
+        for (path, entry) in self.iter() {
             let (dirs, file) = match path.iter().rposition(|&b| b == b'/') {
                 Some(i) => (&path[..i], &path[i + 1..]),
-                None => (&path[..0], &path[..]),
+                None => (&path[..0], path),
             };
             let mut node = &mut root;
             if !dirs.is_empty() {
@@ -216,9 +244,7 @@ impl Index {
                 .get(pos..pos + FIXED_ENTRY_LEN)
                 .ok_or(Error::InvalidIndex("truncated entry"))?;
             let flags = u16::from_be_bytes([fixed[60], fixed[61]]);
-            if flags & 0x3000 != 0 {
-                return Err(Error::Unsupported("unmerged index entries"));
-            }
+            let stage = usize::from((flags >> 12) & 3);
             if flags & 0x4000 != 0 {
                 return Err(Error::InvalidIndex("extended flags in a version 2 index"));
             }
@@ -250,14 +276,27 @@ impl Index {
                 gid: be32(fixed, 32),
                 size: be32(fixed, 36),
             };
-            entries.insert(
-                name_area[..name_len].to_vec(),
-                IndexEntry {
-                    stat,
-                    mode,
-                    id: ObjectId::from_bytes(id),
-                },
-            );
+            let path = name_area[..name_len].to_vec();
+            let entry = IndexEntry {
+                stat,
+                mode,
+                id: ObjectId::from_bytes(id),
+            };
+            if stage == 0 {
+                if entries.insert(path, Entry::Resolved(entry)).is_some() {
+                    return Err(Error::InvalidIndex("duplicate or mixed stage zero entry"));
+                }
+            } else {
+                let Entry::Unmerged(stages) = entries
+                    .entry(path)
+                    .or_insert_with(|| Entry::Unmerged(Box::default()))
+                else {
+                    return Err(Error::InvalidIndex("mixed resolved and unmerged entries"));
+                };
+                if stages[stage - 1].replace(entry).is_some() {
+                    return Err(Error::InvalidIndex("duplicate conflict stage"));
+                }
+            }
             pos += entry_len;
         }
         skip_extensions(&body[pos..])?;
@@ -269,38 +308,57 @@ impl Index {
         let mut out = Vec::new();
         out.extend_from_slice(SIGNATURE);
         out.extend_from_slice(&VERSION.to_be_bytes());
-        out.extend_from_slice(&(self.entries.len() as u32).to_be_bytes());
+        let mut count = 0u32;
+        out.extend_from_slice(&count.to_be_bytes());
 
         for (path, entry) in &self.entries {
-            let mode = mode_to_u32(entry.mode)
-                .ok_or(Error::InvalidIndex("a directory cannot be an index entry"))?;
-            let s = &entry.stat;
-            for field in [
-                s.ctime_secs,
-                s.ctime_nanos,
-                s.mtime_secs,
-                s.mtime_nanos,
-                s.dev,
-                s.ino,
-                mode,
-                s.uid,
-                s.gid,
-                s.size,
-            ] {
-                out.extend_from_slice(&field.to_be_bytes());
+            match entry {
+                Entry::Resolved(e) => {
+                    encode_entry(&mut out, path, 0, e)?;
+                    count += 1;
+                }
+                Entry::Unmerged(stages) => {
+                    for (i, stage) in stages.iter().enumerate() {
+                        if let Some(e) = stage {
+                            encode_entry(&mut out, path, i as u16 + 1, e)?;
+                            count += 1;
+                        }
+                    }
+                }
             }
-            out.extend_from_slice(entry.id.as_bytes());
-            let flags = path.len().min(MAX_NAME_LEN_IN_FLAGS) as u16;
-            out.extend_from_slice(&flags.to_be_bytes());
-            out.extend_from_slice(path);
-            let padding = padded_len(path.len()) - FIXED_ENTRY_LEN - path.len();
-            out.resize(out.len() + padding, 0);
         }
-
+        out[8..12].copy_from_slice(&count.to_be_bytes());
         let digest = Sha1::digest(&out);
         out.extend_from_slice(&digest);
         Ok(out)
     }
+}
+
+fn encode_entry(out: &mut Vec<u8>, path: &[u8], stage: u16, entry: &IndexEntry) -> Result<()> {
+    let mode = mode_to_u32(entry.mode)
+        .ok_or(Error::InvalidIndex("a directory cannot be an index entry"))?;
+    let s = &entry.stat;
+    for field in [
+        s.ctime_secs,
+        s.ctime_nanos,
+        s.mtime_secs,
+        s.mtime_nanos,
+        s.dev,
+        s.ino,
+        mode,
+        s.uid,
+        s.gid,
+        s.size,
+    ] {
+        out.extend_from_slice(&field.to_be_bytes());
+    }
+    out.extend_from_slice(entry.id.as_bytes());
+    let flags = (stage << 12) | path.len().min(MAX_NAME_LEN_IN_FLAGS) as u16;
+    out.extend_from_slice(&flags.to_be_bytes());
+    out.extend_from_slice(path);
+    let padding = padded_len(path.len()) - FIXED_ENTRY_LEN - path.len();
+    out.resize(out.len() + padding, 0);
+    Ok(())
 }
 
 /// A directory being assembled before it is written as a tree object.
