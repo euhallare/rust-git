@@ -160,32 +160,7 @@ fn whole(
         .map(|id| repo.prepare_tip(id, &format!("reset: moving to {spec}")))
         .transpose()?;
     if mode != Mode::Soft {
-        let wanted = snapshot(repo, target)?;
-        let mut next = Index::default();
-        for (path, &(mode, id)) in &wanted {
-            next.insert(
-                path.clone(),
-                IndexEntry {
-                    mode,
-                    id,
-                    stat: Default::default(),
-                },
-            );
-        }
-        let write = LockedWrite::prepare(&repo.git_dir().join("index"), &next.encode()?)?;
-        let operation = match mode {
-            Mode::Hard => Some(Operation::HardReset),
-            Mode::Abort => Some(Operation::Abort),
-            Mode::Mixed | Mode::Soft => None,
-        };
-        if let Some(operation) = operation {
-            let paths = index
-                .paths()
-                .chain(wanted.keys().map(Vec::as_slice))
-                .collect();
-            WorktreePlan::plan(repo, &index, &wanted, paths, operation)?.apply(repo, &wanted)?;
-        }
-        write.commit()?;
+        restore_snapshot(repo, index, target, mode)?;
     }
     if let Some(original) = original {
         original.commit()?;
@@ -199,5 +174,40 @@ fn whole(
     if let Some(state) = replay {
         state.kind.finish(repo)?;
     }
+    Ok(())
+}
+
+pub(crate) fn restore_snapshot(
+    repo: &Repository,
+    index: Index,
+    target: Option<ObjectId>,
+    mode: Mode,
+) -> Result<()> {
+    let wanted = snapshot(repo, target)?;
+    let mut next = Index::default();
+    for (path, &(mode, id)) in &wanted {
+        next.insert(
+            path.clone(),
+            IndexEntry {
+                mode,
+                id,
+                stat: Default::default(),
+            },
+        );
+    }
+    let write = LockedWrite::prepare(&repo.git_dir().join("index"), &next.encode()?)?;
+    let operation = match mode {
+        Mode::Hard => Some(Operation::HardReset),
+        Mode::Abort => Some(Operation::Abort),
+        Mode::Mixed | Mode::Soft => None,
+    };
+    if let Some(operation) = operation {
+        let paths = index
+            .paths()
+            .chain(wanted.keys().map(Vec::as_slice))
+            .collect();
+        WorktreePlan::plan(repo, &index, &wanted, paths, operation)?.apply(repo, &wanted)?;
+    }
+    write.commit()?;
     Ok(())
 }

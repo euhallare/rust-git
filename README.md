@@ -25,6 +25,8 @@ Built as a learning project: no Git libraries, only `sha1`, `flate2` and `hex` f
 | `branch [-d\|-D\|-m] [name [start]]` | List, create, delete (with merged check) and rename branches |
 | `reflog [show] [-n N] [ref]` | Show recent updates to HEAD or a local branch |
 | `rev-parse [--short\|--abbrev-ref] <rev>...` | Resolve `HEAD@{1}`, `HEAD~2`, `main^2`, tags and abbreviated ids |
+| `rebase [-i] <upstream>` | Replay the current branch onto a new base, optionally editing the plan |
+| `rebase --continue` / `--skip` / `--abort` | Resume, discard the current step or restore the original checkout |
 | `stash` / `stash push [-m message]` | Save staged and unstaged changes to tracked files, then restore HEAD’s files |
 | `stash list` | List saved entries, newest first |
 | `stash apply [--index] [entry]` | Restore saved work and keep the entry |
@@ -112,6 +114,39 @@ files and undoes clean merge changes while preserving unrelated unstaged
 edits. Save any resolutions you want to keep first. If you edit a staged
 resolution again, abort can refuse to overwrite it. Another merge or checkout
 is blocked while the merge is pending.
+
+## Rebasing a local branch
+
+Start on a local branch with clean tracked files and index. To save its
+current tip and replay its unique commits onto main, run
+
+```sh
+mini-git branch before-rebase
+mini-git rebase main
+```
+
+Rebase can change commit IDs. Mini-git replays on detached HEAD and moves
+the original branch at completion. It refuses to overwrite an externally
+moved branch. The replay range must be linear and share a single merge
+base with the upstream. Initially empty commits are kept. A pick whose
+change is already present in the resulting tree is skipped.
+
+If a conflict stops replay, use `mini-git status` to find the paths.
+Resolve them with `mini-git add` or `mini-git rm`, then run
+`mini-git rebase --continue`. Inspect the source with
+`mini-git log -n 1 REBASE_HEAD`. Use `mini-git rebase --skip` to discard
+the current step or `mini-git rebase --abort` to return to the original
+branch and discard the replay. Use mini-git for recovery of its own rebases.
+
+For interactive replay, run `GIT_EDITOR=vi mini-git rebase -i main`.
+Reorder the lines, use `squash` to combine a commit with the preceding
+retained commit, or use `drop` to omit it. Keep each ID exactly once.
+An empty plan cancels. Explicitly dropping every commit moves the branch
+to the upstream. Squash opens a second editor for the combined message.
+
+Set `GIT_SEQUENCE_EDITOR` to override the todo editor. Message editing
+uses `GIT_EDITOR`, then `VISUAL` or `EDITOR`. Each setting names one
+executable that receives the file path. Use a wrapper script for arguments.
 
 ## Stashing work
 
@@ -238,6 +273,7 @@ Every feature is tested differentially against the real `git` binary:
 - **Output parity:** `log`, `ls-tree`, `status` and `diff` output is byte-identical to git's (`diff` is compared with `git diff --no-indent-heuristic`, including thousands of randomized edits; `MINI_GIT_FUZZ_ROUNDS=5000 cargo test --release --test diff` runs it harder).
 - **Revisions, branches and merges:** `rev-parse` agrees with git on ~55 spellings (suffix chains, tags, nested branch names, ambiguous abbreviations); `merge` runs side by side with git on identical copies of a repository and must produce the same commit ids, index and work tree; merge bases and ancestry are checked against git on random commit graphs, including criss-crosses.
 - **Three-way merges:** `cargo test --test three_way_merge` compares merged files, conflict markers, index stages, porcelain status, and resolved commits with Git. It also checks that refused merges preserve local work.
+- **Rebase:** `cargo test --test rebase` compares linear and interactive histories with Git and exercises conflict recovery, failed editors, moved branches and interrupted checkpoints.
 - **Cherry-pick and revert:** `cargo test --test replay` compares commit bytes, conflict stages, working files and reflogs with Git. Both tools can continue the other’s single-commit conflicts.
 - **Stash:** `cargo test --test stash` compares stash commits, reflogs, selectors and restored files with Git. It also checks conflicts, lock failures and unsafe paths.
 - **Reflogs:** `cargo test --test reflog` compares log bytes, displayed entries and recovery operations against Git. It also tests corrupt records and lock failures.

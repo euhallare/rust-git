@@ -10,6 +10,12 @@ use crate::object::{ObjectId, ObjectKind};
 /// Every way a `mini-git` operation can fail.
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("rebase: {0}")]
+    Rebase(&'static str),
+    #[error(
+        "rebase stopped at {0} with {1} steps remaining. Resolve conflicts with add or rm, then run rebase --continue, --skip or --abort"
+    )]
+    RebaseConflict(ObjectId, usize),
     #[error("no stash entries found")]
     NoStash,
     #[error("invalid stash entry: {0:?}")]
