@@ -128,11 +128,7 @@ impl Replay {
         let source = self.source_commit(repo)?;
         let old_tree = repo.read_commit(&ours)?.tree;
         let current = checkout::snapshot_of_tree(repo, &old_tree)?;
-        let parent = match source.parents.first() {
-            Some(id) => checkout::snapshot_of_commit(repo, id)?,
-            None => Snapshot::new(),
-        };
-        let selected = checkout::snapshot_of_tree(repo, &source.tree)?;
+        let (parent, selected) = change_snapshots(repo, &source)?;
         let subject = source.message.lines().next().unwrap_or("");
         let label = format!("{} ({subject})", self.source.short());
         // Swapping the two ends of the change inverts it. No ancestry walk
@@ -146,16 +142,7 @@ impl Replay {
                 revert_message(subject, self.source),
             ),
         };
-        // The planner can decide deletions without reading a blob. Validate
-        // both ends so even a modify/delete conflict has usable index stages.
-        for (before, after) in [(base, target), (target, base)] {
-            for (path, &(mode, id)) in before {
-                if before.get(path) != after.get(path) {
-                    checkout::validate_blob(repo, mode, id)?;
-                }
-            }
-        }
-        let update = merge::prepare_change(repo, index, base, &current, target, &label)?;
+        let update = prepare_change(repo, index, base, &current, target, &label)?;
         if update.index.conflicts().next().is_some() {
             let (msg, paths) = merge::conflict_message(message, &update.index);
             self.begin(repo, &msg)?;
@@ -222,4 +209,32 @@ fn revert_message(subject: &str, id: ObjectId) -> String {
         _ => format!("Revert \"{subject}\""),
     };
     format!("{title}\n\nThis reverts commit {id}.\n")
+}
+
+pub(crate) fn change_snapshots(repo: &Repository, source: &Commit) -> Result<(Snapshot, Snapshot)> {
+    let parent = match source.parents.first() {
+        Some(id) => checkout::snapshot_of_commit(repo, id)?,
+        None => Snapshot::new(),
+    };
+    let selected = checkout::snapshot_of_tree(repo, &source.tree)?;
+    Ok((parent, selected))
+}
+pub(crate) fn prepare_change(
+    repo: &Repository,
+    index: Index,
+    base: &Snapshot,
+    current: &Snapshot,
+    target: &Snapshot,
+    label: &str,
+) -> Result<checkout::Update> {
+    // The planner can decide deletions without reading a blob. Validate
+    // both ends so even a modify/delete conflict has usable index stages.
+    for (before, after) in [(base, target), (target, base)] {
+        for (path, &(mode, id)) in before {
+            if before.get(path) != after.get(path) {
+                checkout::validate_blob(repo, mode, id)?;
+            }
+        }
+    }
+    merge::prepare_change(repo, index, base, current, target, label)
 }
