@@ -12,7 +12,8 @@
 //! A base is looked up in Git's order: full id, then refs (`<name>`,
 //! `refs/<name>`, `refs/tags/<name>`, `refs/heads/<name>`), then abbreviated
 //! ids, so a branch named `abcd` beats an object starting with `abcd`.
-//! Not supported: `@{...}`, `^{type}`, `:path`, `:/text` and packed refs.
+//! HEAD and local branches accept a numeric `@{N}` before any suffix.
+//! Not supported: date selectors, `^{type}`, `:path`, `:/text` and packed refs.
 
 use crate::error::{Error, Result};
 use crate::object::{ObjectId, ObjectKind};
@@ -89,6 +90,9 @@ fn parse_steps(mut text: &str) -> Option<Vec<Step>> {
 
 /// Finds the object a bare name refers to; `None` if nothing matches.
 fn resolve_base(repo: &Repository, name: &str) -> Result<Option<ObjectId>> {
+    if name.contains("@{") {
+        return crate::reflog::resolve(repo, name).map(Some);
+    }
     if name.is_empty() {
         return Ok(None);
     }

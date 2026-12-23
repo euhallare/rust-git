@@ -74,8 +74,14 @@ fn merge_inner(
     };
 
     let Some(ours) = ours.filter(|_| no_ff || base.is_some()) else {
-        checkout::switch(repo, &head, theirs)?;
-        repo.update_head(&theirs)?;
+        let detail = if message.is_some() {
+            " (no commit created; -m option ignored)"
+        } else {
+            ""
+        };
+        let tip = repo.prepare_tip(theirs, &format!("merge {spec}: Fast-forward{detail}"))?;
+        checkout::update_tree(repo, theirs)?;
+        tip.commit()?;
         return Ok(Outcome::FastForward {
             from: ours,
             to: theirs,
@@ -91,8 +97,12 @@ fn merge_inner(
         // --no-ff on a fast-forwardable history always takes the target tree.
         let tree = repo.read_commit(&theirs)?.tree;
         let id = write_commit(repo, ours, theirs, tree, text)?;
-        checkout::switch(repo, &head, theirs)?;
-        repo.update_head(&id)?;
+        let tip = repo.prepare_tip(
+            id,
+            &format!("merge {spec}: Merge made by the 'ort' strategy."),
+        )?;
+        checkout::update_tree(repo, theirs)?;
+        tip.commit()?;
         return Ok(Outcome::MergeCommit(id));
     };
 
@@ -134,8 +144,12 @@ fn merge_inner(
     })?;
     let tree = update.index.write_tree(repo)?;
     let id = write_commit(repo, ours, theirs, tree, text)?;
+    let tip = repo.prepare_tip(
+        id,
+        &format!("merge {spec}: Merge made by the 'ort' strategy."),
+    )?;
     update.apply(repo, &current)?;
-    repo.update_head(&id)?;
+    tip.commit()?;
     Ok(Outcome::MergeCommit(id))
 }
 

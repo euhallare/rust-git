@@ -1,10 +1,12 @@
 //! Branch management: list, create, delete and rename `refs/heads/*`.
 
-use crate::checkout::{branch_ref, set_head};
+use crate::checkout::{branch_ref, prepare_head};
 use crate::error::{Error, Result};
 use crate::history;
 use crate::object::ObjectId;
+use crate::reflog;
 use crate::repo::{Head, Repository};
+use crate::repo::{LockedWrite, RefUpdate};
 use crate::revision;
 
 const HEADS: &str = "refs/heads/";
@@ -39,7 +41,9 @@ pub fn create(repo: &Repository, name: &str, start: Option<&str>) -> Result<Obje
             .head_commit()?
             .ok_or_else(|| Error::UnknownRevision("HEAD".to_owned()))?,
     };
-    repo.update_ref(&refname, &target)?;
+    let current = current(repo)?;
+    let source = start.or(current.as_deref()).unwrap_or("HEAD");
+    repo.prepare_branch(&refname, target, source)?.commit()?;
     Ok(target)
 }
 
@@ -64,7 +68,8 @@ pub fn delete(repo: &Repository, name: &str, force: bool) -> Result<ObjectId> {
             return Err(Error::NotFullyMerged(name.to_owned()));
         }
     }
-    repo.delete_ref(&refname)?;
+    let removal = Removal::prepare(repo, &refname)?;
+    removal.commit(repo)?;
     Ok(tip)
 }
 
@@ -86,15 +91,55 @@ pub fn rename(repo: &Repository, old: Option<&str>, new: &str) -> Result<()> {
         return Err(Error::BranchExists(new.to_owned()));
     }
     let head_on_old = repo.head()? == Head::Branch(old_ref.clone());
-    match repo.resolve_ref(&old_ref)? {
-        Some(tip) => repo.update_ref(&new_ref, &tip)?,
-        // An unborn current branch has no ref yet; only `HEAD` can move.
-        None if head_on_old => {}
-        None => return Err(Error::NoSuchBranch(old_name)),
-    }
+    let mut writes = Vec::new();
     if head_on_old {
-        set_head(repo, &Head::Branch(new_ref))?;
+        writes.push(prepare_head(repo, &Head::Branch(new_ref.clone()))?);
     }
-    repo.delete_ref(&old_ref)?;
-    Ok(())
+    let Some(tip) = repo.resolve_ref(&old_ref)? else {
+        if !head_on_old {
+            return Err(Error::NoSuchBranch(old_name));
+        }
+        return RefUpdate(writes).commit();
+    };
+    let removal = Removal::prepare(repo, &old_ref)?;
+    writes.push(LockedWrite::prepare(
+        &repo.git_dir().join(&new_ref),
+        format!("{tip}\n").as_bytes(),
+    )?);
+    let msg = format!("Branch: renamed {old_ref} to {new_ref}");
+    let record = reflog::action(repo, Some(tip), tip, &msg)?;
+    writes.push(reflog::move_log(repo, &old_ref, &new_ref, &record)?);
+    if head_on_old {
+        let mut records = reflog::action(repo, Some(tip), reflog::zero(), &msg)?;
+        records.push_str(&reflog::action(repo, None, tip, &msg)?);
+        writes.push(reflog::append(repo, "HEAD", &records)?);
+    }
+    RefUpdate(writes).commit()?;
+    removal.commit(repo)
+}
+
+/// Reserve both old paths until the replacement branch is ready.
+struct Removal {
+    tip: LockedWrite,
+    log: Option<LockedWrite>,
+}
+impl Removal {
+    fn prepare(repo: &Repository, name: &str) -> Result<Self> {
+        let tip = LockedWrite::prepare(&repo.git_dir().join(name), &[])?;
+        let path = reflog::path(repo, name)?;
+        repo.check_lock(&format!("logs/{name}"))?;
+        let log = if path.try_exists().map_err(Error::at(&path))? {
+            Some(LockedWrite::prepare(&path, &[])?)
+        } else {
+            None
+        };
+        Ok(Self { tip, log })
+    }
+    fn commit(self, repo: &Repository) -> Result<()> {
+        self.tip.remove(&repo.git_dir().join("refs/heads"))?;
+        if let Some(log) = self.log {
+            log.remove(&repo.git_dir().join("logs/refs/heads"))?;
+        }
+        Ok(())
+    }
 }
