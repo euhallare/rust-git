@@ -38,7 +38,13 @@ pub(crate) fn run(
         }
         // Never follow a parent link, even under --force. A directory
         // replacing a tracked file is not itself a tracked file to delete.
-        let present = worktree::parents_exist(root, path, &BTreeSet::new())?;
+        let present = match worktree::inspect_parents(root, path, &BTreeSet::new())? {
+            worktree::Parents::Present => true,
+            worktree::Parents::Missing => false,
+            worktree::Parents::File(prefix) => {
+                return Err(Error::UnsafePath(OsStr::from_bytes(prefix).into()));
+            }
+        };
         if present
             && let Some(disk) = worktree::working_entry(&abs)?
             && disk.0 != EntryMode::Tree

@@ -185,24 +185,43 @@ fn refusal_leaves_prior_files_and_index_unchanged() {
 }
 
 #[test]
-fn refuse_untracked_obstructions_and_unsafe_parent_links() {
+fn restore_replaces_an_untracked_file_only_in_the_requested_destinations() {
+    let base = repo();
+    let r = base.path();
+    git(r, &["rm", "--cached", "new"]);
+    fs::write(r.join("new"), "untracked").unwrap();
+    fs::write(r.join("neighbor"), "keep").unwrap();
+    // The shared worktree planner must still protect this path on hard reset.
+    refused(r, &["reset", "--hard"]);
+    for args in [
+        &["restore", "--source=HEAD", "--", "new"][..],
+        &["restore", "-S", "--", "new"],
+        &["restore", "-SW", "--", "new"],
+    ] {
+        let case = copy(r);
+        compare_command(case.path(), args);
+        assert_eq!(fs::read(case.path().join("neighbor")).unwrap(), b"keep");
+    }
+}
+
+#[test]
+fn refuse_unsafe_parent_links_before_replacing_other_files() {
     let base = repo();
     let r = base.path();
     three_versions(r);
     git(r, &["rm", "--cached", "new"]);
     fs::write(r.join("new"), "untracked").unwrap();
-    refused(r, &["restore", "-SW", "a", "new"]);
     let external = tempdir().unwrap();
     fs::write(external.path().join("edit"), "outside").unwrap();
     fs::rename(r.join("sub"), r.join("original")).unwrap();
     symlink(external.path(), r.join("sub")).unwrap();
-    refused(r, &["restore", "-SW", "a", "sub/edit"]);
+    refused(r, &["restore", "-SW", "a", "new", "sub/edit"]);
     refused(r, &["restore", "-S", "a", "sub/edit"]);
     assert_eq!(fs::read(external.path().join("edit")).unwrap(), b"outside");
 }
 
 #[test]
-fn restore_file_directory_swaps_only_when_all_blockers_are_tracked() {
+fn directory_to_file_restore_preserves_untracked_children() {
     let dir = repo();
     let r = dir.path();
     fs::remove_file(r.join("a")).unwrap();
@@ -214,7 +233,7 @@ fn restore_file_directory_swaps_only_when_all_blockers_are_tracked() {
     refused(r, &["restore", "-s", "HEAD~1", "-SW", "a"]);
     fs::remove_file(r.join("a/keep")).unwrap();
     compare_command(r, &["restore", "-s", "HEAD~1", "-SW", "a"]);
-    refused(r, &["restore", "-S", "a/item"]);
+    compare_command(copy(r).path(), &["restore", "-S", "a/item"]);
     compare_command(r, &["restore", "-SW", "a"]);
     assert_eq!(fs::read(r.join("a/item")).unwrap(), b"tracked");
 }

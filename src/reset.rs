@@ -10,7 +10,7 @@ use crate::index::{Index, IndexEntry};
 use crate::merge;
 use crate::object::ObjectId;
 use crate::repo::{Head, LockedWrite, Repository};
-use crate::restore::WorktreePlan;
+use crate::restore::{Operation, WorktreePlan};
 use crate::revision;
 use crate::worktree;
 
@@ -161,13 +161,17 @@ fn whole(repo: &Repository, index: Index, target: Option<ObjectId>, mode: Mode) 
             );
         }
         let write = LockedWrite::prepare(&repo.git_dir().join("index"), &next.encode()?)?;
-        if matches!(mode, Mode::Hard | Mode::Abort) {
+        let operation = match mode {
+            Mode::Hard => Some(Operation::HardReset),
+            Mode::Abort => Some(Operation::Abort),
+            Mode::Mixed | Mode::Soft => None,
+        };
+        if let Some(operation) = operation {
             let paths = index
                 .paths()
                 .chain(wanted.keys().map(Vec::as_slice))
                 .collect();
-            WorktreePlan::plan(repo, &index, &wanted, paths, mode == Mode::Abort)?
-                .apply(repo, &wanted)?;
+            WorktreePlan::plan(repo, &index, &wanted, paths, operation)?.apply(repo, &wanted)?;
         }
         write.commit()?;
     }

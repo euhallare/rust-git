@@ -261,31 +261,38 @@ pub(crate) fn join_rel(prefix: &[u8], name: &[u8]) -> Vec<u8> {
     path
 }
 
-// Paths sort before their descendants. A tracked file being replaced
-// by a directory will already be in the removal set.
-pub(crate) fn parents_exist(
+/// A regular file may be replaced by a directory during restore. Never
+/// treat a symlink or special file as a directory to descend through.
+pub(crate) enum Parents<'a> {
+    Present,
+    Missing,
+    File(&'a [u8]),
+}
+
+pub(crate) fn inspect_parents<'a>(
     root: &Path,
-    path: &[u8],
+    path: &'a [u8],
     removing: &BTreeSet<Vec<u8>>,
-) -> Result<bool> {
+) -> Result<Parents<'a>> {
     for (i, &c) in path.iter().enumerate() {
         if c != b'/' {
             continue;
         }
         let prefix = &path[..i];
         if removing.contains(prefix) {
-            return Ok(false);
+            return Ok(Parents::Missing);
         }
         let rel = Path::new(OsStr::from_bytes(prefix));
         let abs = root.join(rel);
         match abs.symlink_metadata() {
             Ok(meta) if meta.is_dir() => (),
+            Ok(meta) if meta.is_file() => return Ok(Parents::File(prefix)),
             Ok(_) => return Err(Error::UnsafePath(rel.to_owned())),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Parents::Missing),
             Err(e) => return Err(Error::at(&abs)(e)),
         }
     }
-    Ok(true)
+    Ok(Parents::Present)
 }
 
 /// Match literal filenames and entire directories, including the root.
