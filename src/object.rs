@@ -5,11 +5,11 @@
 //! bytes, so compression settings never affect an object's identity.
 
 use std::fmt;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::str::FromStr;
 
 use flate2::Compression;
-use flate2::read::ZlibDecoder;
+
 use flate2::write::ZlibEncoder;
 use sha1::{Digest, Sha1};
 
@@ -144,10 +144,12 @@ pub fn to_loose(kind: ObjectKind, content: &[u8]) -> io::Result<Vec<u8>> {
 /// Checks the zlib stream, the header, the declared size, and that the content
 /// really hashes to `id`. Any mismatch is reported as [`Error::CorruptObject`].
 pub fn from_loose(id: ObjectId, compressed: &[u8]) -> Result<Object> {
-    let mut raw = Vec::new();
-    ZlibDecoder::new(compressed)
-        .read_to_end(&mut raw)
+    let mut input = compressed;
+    let mut raw = crate::pack::inflate_stream(&mut input, None)
         .map_err(|_| corrupt(id, "invalid zlib stream"))?;
+    if !input.is_empty() {
+        return Err(corrupt(id, "trailing bytes after zlib stream"));
+    }
 
     let nul = raw
         .iter()
@@ -159,6 +161,9 @@ pub fn from_loose(id: ObjectId, compressed: &[u8]) -> Result<Object> {
         return Err(corrupt(id, "header size does not match content length"));
     }
 
+    if raw[..=nul] != *header(kind, size).as_bytes() {
+        return Err(corrupt(id, "noncanonical object header"));
+    }
     raw.drain(..=nul); // drop the header in place, keeping only the content
     if hash_object(kind, &raw) != id {
         return Err(corrupt(id, "content does not hash to its id"));
