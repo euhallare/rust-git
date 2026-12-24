@@ -283,6 +283,13 @@ impl Index {
 
     /// Decodes and verifies an index file.
     pub fn parse(data: &[u8]) -> Result<Self> {
+        Self::parse_with_extensions(data, |_, _| Ok(()))
+    }
+
+    pub(crate) fn parse_with_extensions(
+        data: &[u8],
+        visit: impl FnMut(&[u8], &[u8]) -> Result<()>,
+    ) -> Result<Self> {
         if data.len() < HEADER_LEN + CHECKSUM_LEN {
             return Err(Error::InvalidIndex("file too short"));
         }
@@ -361,7 +368,7 @@ impl Index {
             }
             pos += entry_len;
         }
-        skip_extensions(&body[pos..])?;
+        visit_extensions(&body[pos..], visit)?;
         Ok(Self { entries })
     }
 
@@ -478,9 +485,12 @@ fn mode_to_u32(mode: EntryMode) -> Option<u32> {
     }
 }
 
-/// Skips extensions: `<4-byte signature><u32 size><data>`. Signatures starting
+/// Visits extensions: `<4-byte signature><u32 size><data>`. Signatures starting
 /// with an uppercase letter are optional; anything else must be understood.
-fn skip_extensions(mut rest: &[u8]) -> Result<()> {
+fn visit_extensions(
+    mut rest: &[u8],
+    mut visit: impl FnMut(&[u8], &[u8]) -> Result<()>,
+) -> Result<()> {
     while !rest.is_empty() {
         if rest.len() < 8 {
             return Err(Error::InvalidIndex("truncated extension header"));
@@ -489,9 +499,11 @@ fn skip_extensions(mut rest: &[u8]) -> Result<()> {
             return Err(Error::Unsupported("required index extensions"));
         }
         let size = be32(rest, 4) as usize;
-        rest = rest
-            .get(8 + size..)
+        let (data, next) = rest[8..]
+            .split_at_checked(size)
             .ok_or(Error::InvalidIndex("truncated extension"))?;
+        visit(&rest[..4], data)?;
+        rest = next;
     }
     Ok(())
 }
