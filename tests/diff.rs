@@ -1,8 +1,5 @@
 //! Differential tests for `diff`: our output must equal
-//! `git diff --no-indent-heuristic --no-renames --abbrev=7` byte for byte.
-//!
-//! (The indent heuristic is the one part of Git's diff we don't implement, and
-//! rename detection is out of scope.)
+//! `git diff --no-indent-heuristic --find-renames --abbrev=7` byte for byte.
 
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -76,7 +73,7 @@ fn assert_same_diff(root: &Path, args: &[&str]) -> String {
             &[
                 "diff",
                 "--no-indent-heuristic",
-                "--no-renames",
+                "--find-renames",
                 "--abbrev=7",
             ],
             args,
@@ -334,7 +331,7 @@ fn unborn_branch_and_path_filters() {
         &[
             "diff",
             "--no-indent-heuristic",
-            "--no-renames",
+            "--find-renames",
             "--abbrev=7",
             ".",
         ],
@@ -522,7 +519,7 @@ fn random_edits_match_git_exactly() {
             &[
                 "diff",
                 "--no-indent-heuristic",
-                "--no-renames",
+                "--find-renames",
                 "--abbrev=7",
                 context,
             ],
