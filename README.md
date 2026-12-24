@@ -15,6 +15,8 @@ Built as a learning project: no Git libraries, only `sha1`, `flate2` and `hex` f
 | `fetch [remote]` | Refresh tracking refs and `FETCH_HEAD` from a configured remote (default `origin`) |
 | `push <remote> <branch>` | Create or fast-forward the same branch on a remote |
 | `hash-object [-w] <file>` | Hash a file as a blob, optionally storing it |
+| `fsck` | Verify stored objects and their dependencies, then list unreachable objects |
+| `gc [--dry-run]` | Preview or perform offline repacking and pruning with a two-week grace period |
 | `repack -a` | Pack objects reachable from HEAD and all refs, retaining existing object files |
 | `cat-file (-p\|-t\|-s) <id>` | Print an object's content, type or size |
 | `add <path>...` | Stage files, directories or deletions (writes the v2 index) |
@@ -147,7 +149,41 @@ an offset delta only when it saves space. It caps chains at 16 levels.
 
 The reader caches complete packs in memory and the writer builds its
 output in memory. Large repositories can require substantial RAM.
-Thin packs and pruning are unsupported.
+Thin packs are unsupported.
+
+## Repository integrity and garbage collection
+
+Run maintenance on an idle repository. Stop Git writers and background
+maintenance first. The collection lock excludes other mini-git collectors,
+but external writers do not share it.
+
+```sh
+mini-git fsck
+mini-git gc --dry-run
+mini-git gc
+git fsck --full --strict
+```
+
+`fsck` checks every loose copy and every indexed pack entry, including
+unreachable objects. It exits with an error on the first corrupt object,
+invalid dependency or unreadable recovery source. A valid unreachable
+object is informational and can still be recovered by ID.
+
+`gc --dry-run` builds the same plan in memory and prints the proposed pack,
+retained paths and removals without writing files. `gc` verifies the new
+pack on disk before removing duplicate loose files or superseded packs.
+It protects HEAD, refs, both ends of reflog entries, stashes, index stages,
+cached trees, conflict recovery data and supported operation state.
+
+Only unreachable loose objects older than 14 days are eligible for pruning.
+Recent objects protect their older dependencies. Packs with unique
+unreachable data or a keep marker are retained intact. Collection does
+not expire reflogs, repair corruption or partially rewrite mixed packs.
+
+Use ordinary or bare SHA-1 repositories with file-based refs. Maintenance
+refuses linked worktrees, alternate object stores, shallow repositories,
+multi-pack indexes and Git sequencer or rebase directories. Finish those
+Git operations before running maintenance.
 
 ## Restoring and removing files
 
@@ -392,13 +428,14 @@ steps as usual, for example `mini-git log 'main@{1}~1'`.
 Mini-git reads and writes loose Git reflogs under `.git/logs`. An existing
 repository starts recording on the next update if it has no log. Numeric
 selectors require recorded history. Date selectors, implicit `@{N}`,
-expiration and pruning are unsupported.
+reflog expiration and reflog pruning are unsupported.
 
 ## How it is verified
 
 Every feature is tested differentially against the real `git` binary:
 
 - **Same ids:** blob, tree and commit ids from mini-git equal git's for the same input (including empty files, NUL bytes, Unicode names, symlinks, executables).
+- **Maintenance:** `cargo test --test maintenance` checks recovery, corruption and pruning in disposable repositories. Git verifies the resulting packs and object graphs.
 - **Real git accepts our data:** repositories we create pass `git fsck --strict`, and `git log`/`git status` work on them.
 - **We accept git's data:** we read objects, trees and indexes written by git (including its index extensions).
 - **Output parity:** `log`, `ls-tree`, `status` and `diff` output is byte-identical to git's (`diff` is compared with `git diff --no-indent-heuristic`, including thousands of randomized edits; `MINI_GIT_FUZZ_ROUNDS=5000 cargo test --release --test diff` runs it harder).
@@ -438,6 +475,8 @@ worktree.rs  index.rs      checkout.rs    history.rs
 ```
 
 `remote.rs` shares checkout and tracking updates between local and SSH transfers. `remote/ssh.rs` runs SSH and `remote/protocol.rs` handles Git packets. `graph.rs` checks reachable objects for transfers and repacking. `refs.rs` resolves loose and packed refs, including symbolic remote defaults.
+
+`maintenance.rs` plans collection and verifies replacement packs before deletion. `maintenance/roots.rs` finds recovery sources and `maintenance/storage.rs` checks stored copies and connectivity.
 
 `pack.rs` validates packs and indexes. `pack/delta.rs` handles delta instructions, `pack/receive.rs` unpacks incoming data without an index and `pack/write.rs` builds packs for storage and transfer.
 
