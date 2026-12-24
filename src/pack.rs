@@ -8,6 +8,8 @@ use sha1::{Digest, Sha1};
 use std::{collections::BTreeMap, fs, io, path::Path};
 
 mod delta;
+mod receive;
+pub(crate) use receive::{LIMIT, unpack};
 pub(crate) mod write;
 
 const INDEX: &[u8] = b"\xfftOc\0\0\0\x02";
@@ -232,6 +234,15 @@ impl Pack {
 
 // Require an actual zlib end marker at the next indexed boundary.
 fn inflate(input: &[u8], size: usize) -> Result<Vec<u8>> {
+    let mut rest = input;
+    let data = inflate_one(&mut rest, size)?;
+    if !rest.is_empty() {
+        return Err(Error::Pack("incorrect entry length"));
+    }
+    Ok(data)
+}
+
+fn inflate_one(input: &mut &[u8], size: usize) -> Result<Vec<u8>> {
     let mut z = Decompress::new(true);
     let mut result = Vec::new();
     let mut buf = [0; 16384];
@@ -249,9 +260,10 @@ fn inflate(input: &[u8], size: usize) -> Result<Vec<u8>> {
         }
         result.extend_from_slice(&buf[..n - result.len()]);
         if status == Status::StreamEnd {
-            if n != size || z.total_in() != input.len() as u64 {
+            if n != size {
                 return Err(Error::Pack("incorrect entry length"));
             }
+            *input = &input[z.total_in() as usize..];
             return Ok(result);
         }
     }
