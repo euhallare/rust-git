@@ -12,6 +12,7 @@ Built as a learning project: no Git libraries, only `sha1`, `flate2` and `hex` f
 |---|---|
 | `init [path]` | Create `.git/` (objects, refs, HEAD, config) |
 | `hash-object [-w] <file>` | Hash a file as a blob, optionally storing it |
+| `repack -a` | Pack objects reachable from HEAD and loose refs, retaining existing object files |
 | `cat-file (-p\|-t\|-s) <id>` | Print an object's content, type or size |
 | `add <path>...` | Stage files, directories or deletions (writes the v2 index) |
 | `restore [-s <source>] [-S] [-W] [--] <path>...` | Restore selected index entries or working files |
@@ -42,6 +43,31 @@ Built as a learning project: no Git libraries, only `sha1`, `flate2` and `hex` f
 | `reset [--soft\|--mixed\|--hard] [<rev>]` | Move the current tip and optionally restore the index and tracked files |
 | `reset [<rev>] -- <path>...` | Restore selected index entries without moving HEAD or editing files |
 | `checkout [-b] <branch\|commit-id>` | Switch snapshots; refuses to overwrite local changes |
+
+## Packing objects
+
+Run `mini-git repack -a` to write a self-contained pack and matching index
+under `.git/objects/pack`. It includes objects reachable from HEAD and
+loose refs, including annotated tags. It keeps existing loose objects and
+older packs, so a repack can increase disk usage. An empty repository
+produces no pack.
+
+```sh
+mini-git repack -a
+git verify-pack -v .git/objects/pack/*.idx
+git fsck --strict
+```
+
+Object reads and abbreviated IDs work across loose files and multiple
+SHA-1 version 2 packs with version 2 indexes. The reader follows offset
+and reference deltas up to 128 levels within a pack. The writer compares
+the previous 32 entries, reuses common prefixes and suffixes, and emits
+an offset delta only when it saves space. It caps chains at 16 levels.
+
+The reader caches complete packs in memory and the writer builds its
+output in memory. Large repositories can require substantial RAM.
+Packed refs, thin packs and pruning are unsupported. Use `git repack`
+for test fixtures that need packed objects while keeping loose refs.
 
 ## Restoring and removing files
 
@@ -331,6 +357,8 @@ worktree.rs  index.rs      checkout.rs    history.rs
   SHA-1)          entries)     message cleanup)
 ```
 
+`pack.rs` validates packs and indexes, `pack/delta.rs` handles delta instructions and `pack/write.rs` walks reachable objects and publishes packs.
+
 `status.rs` (three-way comparison) and `ignore.rs` (`.gitignore` patterns) sit beside `worktree.rs`. `revision.rs` parses revisions, `branch.rs` manages `refs/heads`, and `merge.rs` joins histories (`history.rs` supplies merge bases). `replay.rs` applies or reverses one commit using the same planner. `merge/three_way.rs` compares paths and modes. `merge/content.rs` aligns lines using histogram diff with a Myers fallback, then refines overlapping edits into conflict regions. `diff.rs` is a pure line-diff library (Myers with Git's pre- and post-processing) and `patch.rs` turns repository state into `git diff` output. `date.rs`, `config.rs` and `identity.rs` are small leaf modules (timestamps, config reading, author resolution).
 
 ## Interesting details
@@ -344,7 +372,7 @@ worktree.rs  index.rs      checkout.rs    history.rs
 
 ## Limitations
 
-Loose objects only (no packfiles), `.gitignore` without POSIX classes or the global ignore file, `status` without the long format, `diff` without Git's indent heuristic or the speed heuristics for huge edit scripts, no `^{type}` revision syntax, no packed refs, numeric reflog selectors only, no remotes, index v2 only, abbreviated ids only resolve loose objects, UTC default timezone. Unix only.
+`.gitignore` without POSIX classes or the global ignore file, `status` without the long format, `diff` without Git's indent heuristic or the speed heuristics for huge edit scripts, no `^{type}` revision syntax, no packed refs, numeric reflog selectors only, no remotes, index v2 only, UTC default timezone. Unix only.
 
 Three-way merges require a single best common ancestor. They reject file/directory collisions, incompatible
 concurrent type changes, and submodule changes. Octopus merges, custom merge
