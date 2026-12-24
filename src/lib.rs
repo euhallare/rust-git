@@ -13,6 +13,7 @@ pub mod history;
 pub mod identity;
 pub mod ignore;
 pub mod index;
+mod maintenance;
 pub mod merge;
 pub mod object;
 mod pack;
@@ -96,6 +97,8 @@ pub fn run(cli: Cli) -> Result<()> {
             skip,
             abort,
         ),
+        Command::Fsck => maintenance::fsck(),
+        Command::Gc { dry_run } => maintenance::gc(dry_run),
         Command::Repack { .. } => pack::write::repack(&Repository::discover(Path::new("."))?),
         Command::Init { path } => {
             let (repo, outcome) = Repository::init(&path)?;
