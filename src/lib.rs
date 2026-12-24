@@ -8,6 +8,7 @@ pub mod config;
 pub mod date;
 pub mod diff;
 pub mod error;
+mod graph;
 pub mod history;
 pub mod identity;
 pub mod ignore;
@@ -18,6 +19,8 @@ mod pack;
 pub mod patch;
 mod rebase;
 mod reflog;
+mod refs;
+mod remote;
 mod rename;
 mod replay;
 pub mod repo;
@@ -75,6 +78,11 @@ pub fn run(cli: Cli) -> Result<()> {
         rebase::ensure_idle(&Repository::discover(Path::new("."))?)?;
     }
     match cli.command {
+        Command::Clone { source, directory } => remote::clone(&source, &directory),
+        Command::Fetch { remote } => remote::fetch(&Repository::discover(Path::new("."))?, &remote),
+        Command::Push { remote, branch } => {
+            remote::push(&Repository::discover(Path::new("."))?, &remote, &branch)
+        }
         Command::Rebase {
             interactive,
             resume: _,

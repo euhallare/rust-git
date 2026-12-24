@@ -89,7 +89,7 @@ impl ObjectKind {
         }
     }
 
-    fn parse(name: &[u8]) -> Option<Self> {
+    pub(crate) fn parse(name: &[u8]) -> Option<Self> {
         match name {
             b"blob" => Some(Self::Blob),
             b"tree" => Some(Self::Tree),

@@ -1,16 +1,8 @@
 //! Non-pruning repack of reachable objects.
 use super::{Error, HEADER, INDEX, Object, ObjectId, ObjectKind, Pack, Result, crc, delta, digest};
-use crate::{
-    commit::Commit,
-    repo::{LockedWrite, Repository},
-    revision,
-    tree::{self, EntryMode},
-};
+use crate::repo::{LockedWrite, Repository};
 use flate2::{Compression, write::ZlibEncoder};
-use std::{
-    collections::{HashSet, VecDeque},
-    io::Write,
-};
+use std::{collections::VecDeque, io::Write};
 
 fn reachable(repo: &Repository) -> Result<Vec<ObjectId>> {
     let mut todo: Vec<_> = repo
@@ -19,31 +11,7 @@ fn reachable(repo: &Repository) -> Result<Vec<ObjectId>> {
         .map(|(_, id)| id)
         .collect();
     todo.extend(repo.head_commit()?);
-    let mut visited = HashSet::new();
-    let mut ids = Vec::new();
-    while let Some(id) = todo.pop() {
-        if !visited.insert(id) {
-            continue;
-        }
-        let object = repo.read_object(&id)?;
-        match object.kind {
-            ObjectKind::Commit => {
-                let commit = Commit::parse(&object.content)?;
-                todo.extend(commit.parents);
-                todo.push(commit.tree);
-            }
-            ObjectKind::Tree => todo.extend(
-                tree::parse(&object.content)?
-                    .into_iter()
-                    .filter(|e| e.mode != EntryMode::Submodule)
-                    .map(|e| e.id),
-            ),
-            ObjectKind::Tag => todo.push(revision::tag_target(id, &object.content)?),
-            ObjectKind::Blob => {}
-        }
-        ids.push(id);
-    }
-    Ok(ids)
+    crate::graph::reachable(repo, todo)
 }
 
 fn entry(kind: u8, back: usize, data: &[u8]) -> Result<Vec<u8>> {
