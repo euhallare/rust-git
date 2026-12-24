@@ -90,6 +90,7 @@ pub fn rename(repo: &Repository, old: Option<&str>, new: &str) -> Result<()> {
     if repo.resolve_ref(&new_ref)?.is_some() {
         return Err(Error::BranchExists(new.to_owned()));
     }
+    crate::refs::Packed::read(repo)?.check_name(&new_ref)?;
     let head_on_old = repo.head()? == Head::Branch(old_ref.clone());
     let mut writes = Vec::new();
     if head_on_old {
@@ -121,11 +122,16 @@ pub fn rename(repo: &Repository, old: Option<&str>, new: &str) -> Result<()> {
 /// Reserve both old paths until the replacement branch is ready.
 struct Removal {
     tip: LockedWrite,
+    packed: Option<LockedWrite>,
+    loose: bool,
     log: Option<LockedWrite>,
 }
 impl Removal {
     fn prepare(repo: &Repository, name: &str) -> Result<Self> {
-        let tip = LockedWrite::prepare(&repo.git_dir().join(name), &[])?;
+        let ref_path = repo.ref_path(name)?;
+        let tip = LockedWrite::prepare(&ref_path, &[])?;
+        let loose = ref_path.try_exists().map_err(Error::at(&ref_path))?;
+        let packed = crate::refs::Packed::removal(repo, name)?;
         let path = reflog::path(repo, name)?;
         repo.check_lock(&format!("logs/{name}"))?;
         let log = if path.try_exists().map_err(Error::at(&path))? {
@@ -133,10 +139,20 @@ impl Removal {
         } else {
             None
         };
-        Ok(Self { tip, log })
+        Ok(Self {
+            tip,
+            packed,
+            loose,
+            log,
+        })
     }
     fn commit(self, repo: &Repository) -> Result<()> {
-        self.tip.remove(&repo.git_dir().join("refs/heads"))?;
+        if let Some(packed) = self.packed {
+            packed.commit()?;
+        }
+        if self.loose {
+            self.tip.remove(&repo.git_dir().join("refs/heads"))?;
+        }
         if let Some(log) = self.log {
             log.remove(&repo.git_dir().join("logs/refs/heads"))?;
         }
