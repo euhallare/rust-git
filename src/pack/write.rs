@@ -129,24 +129,45 @@ pub(crate) fn repack(repo: &Repository) -> Result<()> {
     if ids.is_empty() {
         return Ok(());
     }
-    let mut rows = Vec::new();
-    let (data, checksum) = encode(repo, &ids, true, Some(&mut rows))?;
-    let idx = index(rows, checksum);
-    let pack = Pack::parse(data, &idx)?;
-    for &(name, _) in &pack.entries {
-        pack.read(name)?;
+    Replacement::build(repo, &ids)?.publish()
+}
+
+pub(crate) struct Replacement {
+    pub path: std::path::PathBuf,
+    pack: Pack,
+    index: Vec<u8>,
+}
+
+impl Replacement {
+    pub fn build(repo: &Repository, ids: &[ObjectId]) -> Result<Self> {
+        let mut rows = Vec::new();
+        let (data, checksum) = encode(repo, ids, true, Some(&mut rows))?;
+        let index = index(rows, checksum);
+        let pack = Pack::parse(data, &index)?;
+        for name in pack.ids() {
+            pack.read(name)?;
+        }
+        let path = repo
+            .git_dir()
+            .join("objects/pack")
+            .join(format!("pack-{checksum}.pack"));
+        Ok(Self { path, pack, index })
     }
 
-    // Reserve both names before publishing either. Readers discover the index last.
-    let path = repo
-        .git_dir()
-        .join("objects/pack")
-        .join(format!("pack-{checksum}.pack"));
-    let index_path = path.with_extension("idx");
-    let pack_lock = LockedWrite::prepare(&path, &pack.data)?;
-    let idx_lock = LockedWrite::prepare(&index_path, &idx)?;
-    pack_lock.commit()?;
-    idx_lock.commit()
+    pub fn publish(self) -> Result<()> {
+        // Readers discover the index last. Roll back only a newly created pack.
+        let existed = self.path.try_exists().map_err(Error::at(&self.path))?;
+        let pack_lock = LockedWrite::prepare(&self.path, &self.pack.data)?;
+        let idx_lock = LockedWrite::prepare(&self.path.with_extension("idx"), &self.index)?;
+        pack_lock.commit()?;
+        if let Err(e) = idx_lock.commit() {
+            if !existed {
+                let _ = std::fs::remove_file(&self.path);
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
