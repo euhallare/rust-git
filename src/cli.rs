@@ -103,6 +103,14 @@ pub enum Command {
         #[arg(value_name = "show|ref", num_args = 0..=2)]
         args: Vec<String>,
     },
+    /// Verify stored objects, references and connectivity
+    Fsck,
+    /// Pack protected history and collect expired loose objects
+    Gc {
+        /// Print the collection plan without writing anything
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Pack objects reachable from HEAD and local refs
     Repack {
         #[arg(short = 'a', required = true)]
