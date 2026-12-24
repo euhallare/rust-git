@@ -1,7 +1,8 @@
 # Mini-git roadmap
 
-Milestones 9–15 cover three-way merges, recovery, selective file operations,
-reflogs, cherry-pick, revert, stash and rebase. Rename detection is next.
+Milestones 9–16 cover three-way merges, recovery, selective file operations,
+reflogs, cherry-pick, revert, stash, rebase and rename detection.
+Packfiles and delta compression are next.
 
 | # | Milestone | Status | Difficulty | What should work by the end |
 |---|---|---|---|---|
@@ -12,7 +13,7 @@ reflogs, cherry-pick, revert, stash and rebase. Rename detection is next.
 | 13 | [Cherry-pick and revert](13-cherry-pick-and-revert.md) | Complete | Hard | Apply a commit’s change or its inverse, resolve conflicts, and continue or abort the operation. |
 | 14 | [Stash](14-stash.md) | Complete | Hard | Save staged and unstaged changes, list saved states, and apply, pop, or drop a stash. |
 | 15 | [Rebase](15-rebase.md) | Complete | Very hard | Replay commits onto a new base, resume after conflicts, and support interactive reordering, squashing, and dropping. |
-| 16 | Rename detection | Proposed | Hard | Recognize exact and similar renames in status and diff, then use those matches in three-way merges. |
+| 16 | [Rename detection](16-rename-detection.md) | Complete | Hard | Recognize exact and similar renames in status and diff, then use those matches in three-way merges. |
 | 17 | Packfiles and delta compression | Proposed | Very hard | Locate packed objects, reconstruct delta chains, and produce packs that Git can read and verify. |
 | 18 | Local clone, fetch, and push | Proposed | Very hard | Transfer objects between local repositories, update remote-tracking refs, and reject unsafe ref updates. |
 | 19 | Network transport and remote synchronization | Proposed | Very hard | Negotiate refs and transfer packs over a supported Git transport. Keep credentials out of logs and remote URLs. |

@@ -32,6 +32,7 @@ pub struct Side {
 /// Two absent sides denote an unmerged path without a stage zero comparison.
 #[derive(Debug)]
 pub struct FilePair {
+    pub(crate) rename: Option<crate::rename::Rename>,
     pub path: Vec<u8>,
     pub old: Option<Side>,
     pub new: Option<Side>,
@@ -56,7 +57,9 @@ pub fn collect(repo: &Repository, cached: bool, filters: &[Vec<u8>]) -> Result<V
 
     if cached {
         let mut both: BTreeMap<Vec<u8>, (Option<State>, Option<State>)> = BTreeMap::new();
-        for (path, state) in snapshot_of_head(repo)? {
+        let head = snapshot_of_head(repo)?;
+        let mut moves = crate::rename::staged(repo, &head, &index, selected)?;
+        for (path, state) in head {
             both.entry(path).or_default().0 = Some(state);
         }
         for (path, entry) in index.iter() {
@@ -65,13 +68,19 @@ pub fn collect(repo: &Repository, cached: bool, filters: &[Vec<u8>]) -> Result<V
         for (path, _) in index.conflicts() {
             both.remove(path);
         }
+        for (to, movement) in &moves {
+            let old = both.remove(&movement.from).unwrap().0;
+            both.get_mut(to).unwrap().0 = old;
+        }
         for (path, (old, new)) in both {
-            if old == new || !selected(&path) {
+            if (old == new && !moves.contains_key(&path)) || !selected(&path) {
                 continue;
             }
             let old = old.map(|(mode, id)| load(repo, mode, id)).transpose()?;
             let new = new.map(|(mode, id)| load(repo, mode, id)).transpose()?;
+            let rename = moves.remove(&path);
             push_pair(&mut pairs, path, old, new);
+            pairs.last_mut().unwrap().rename = rename;
         }
     } else {
         for (path, entry) in index.iter() {
@@ -97,6 +106,7 @@ pub fn collect(repo: &Repository, cached: bool, filters: &[Vec<u8>]) -> Result<V
         for (path, _) in index.conflicts() {
             if selected(path) {
                 pairs.push(FilePair {
+                    rename: None,
                     path: path.to_vec(),
                     old: None,
                     new: None,
@@ -128,17 +138,24 @@ fn push_pair(pairs: &mut Vec<FilePair>, path: Vec<u8>, old: Option<Side>, new: O
         if (o.mode == EntryMode::Symlink) != (n.mode == EntryMode::Symlink));
     if type_changed {
         pairs.push(FilePair {
+            rename: None,
             path: path.clone(),
             old,
             new: None,
         });
         pairs.push(FilePair {
+            rename: None,
             path,
             old: None,
             new,
         });
     } else {
-        pairs.push(FilePair { path, old, new });
+        pairs.push(FilePair {
+            rename: None,
+            path,
+            old,
+            new,
+        });
     }
 }
 
@@ -149,7 +166,7 @@ pub fn write_pair<W: Write>(out: &mut W, pair: &FilePair, context: usize) -> io:
         out.write_all(&quote_path_with(&pair.path, false))?;
         return out.write_all(b"\n");
     }
-    let name_a = label(b"a/", &pair.path);
+    let name_a = label(b"a/", pair.rename.as_ref().map_or(&pair.path, |r| &r.from));
     let name_b = label(b"b/", &pair.path);
     out.write_all(b"diff --git ")?;
     out.write_all(&name_a)?;
@@ -171,6 +188,14 @@ pub fn write_pair<W: Write>(out: &mut W, pair: &FilePair, context: usize) -> io:
             if old.mode != new.mode {
                 writeln!(out, "old mode {}", old.mode.octal())?;
                 writeln!(out, "new mode {}", new.mode.octal())?;
+            }
+            if let Some(rename) = &pair.rename {
+                writeln!(out, "similarity index {}%", rename.score)?;
+                out.write_all(b"rename from ")?;
+                out.write_all(&quote_path_with(&rename.from, false))?;
+                out.write_all(b"\nrename to ")?;
+                out.write_all(&quote_path_with(&pair.path, false))?;
+                writeln!(out)?;
             }
             if old.id != new.id {
                 write!(out, "index {}..{}", short(&pair.old), short(&pair.new))?;
@@ -214,16 +239,11 @@ pub fn write_pair<W: Write>(out: &mut W, pair: &FilePair, context: usize) -> io:
     }
     // A real name containing a space gets a trailing tab so patch(1) can find
     // where it ends; `/dev/null` never does.
-    let tab: &[u8] = if pair.path.contains(&b' ') {
-        b"\t"
-    } else {
-        b""
-    };
     for (marker, name) in [(&b"--- "[..], label_a), (&b"+++ "[..], label_b)] {
         out.write_all(marker)?;
         out.write_all(name)?;
-        if name != b"/dev/null" {
-            out.write_all(tab)?;
+        if name.contains(&b' ') {
+            out.write_all(b"\t")?;
         }
         out.write_all(b"\n")?;
     }

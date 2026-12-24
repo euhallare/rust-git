@@ -6,8 +6,7 @@
 //! 3. working tree vs index: what is untracked (and not ignored)?
 //!
 //! Output is Git's short/porcelain v1 form: `XY path`, where `X` is the staged
-//! state, `Y` the unstaged state, and `??` marks untracked paths. Rename
-//! detection is not implemented, so a rename shows as a delete plus an add.
+//! state, `Y` the unstaged state, and `??` marks untracked paths. Staged renames show both paths.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -27,6 +26,7 @@ use crate::worktree;
 /// How one side of a path differs from the other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
+    Renamed,
     Unmerged,
     Added,
     Modified,
@@ -39,6 +39,7 @@ impl Change {
     fn letter(self) -> u8 {
         match self {
             Self::Unmerged => b'U',
+            Self::Renamed => b'R',
             Self::Added => b'A',
             Self::Modified => b'M',
             Self::Deleted => b'D',
@@ -59,6 +60,7 @@ pub struct PathStatus {
 /// The full result of a `status` run.
 #[derive(Debug, Default)]
 pub struct Status {
+    pub renames: BTreeMap<Vec<u8>, Vec<u8>>,
     /// Tracked paths that differ somewhere, sorted by path bytes.
     pub changes: BTreeMap<Vec<u8>, PathStatus>,
     /// Untracked, non-ignored paths. Directories end in `/` and are listed as a
@@ -99,6 +101,11 @@ pub fn compute(repo: &Repository) -> Result<Status> {
         }
     }
 
+    for (to, rename) in crate::rename::staged(repo, &head, &index, |_| true)? {
+        status.changes.remove(&rename.from);
+        status.changes.get_mut(&to).unwrap().staged = Some(Change::Renamed);
+        status.renames.insert(to, rename.from);
+    }
     for (path, stages) in index.conflicts() {
         use Change::{Added, Deleted, Unmerged};
         let (left, right) = match stages.each_ref().map(Option::is_some) {
@@ -240,6 +247,10 @@ impl Status {
         let letter = |change: Option<Change>| change.map_or(b' ', Change::letter);
         for (path, st) in &self.changes {
             out.write_all(&[letter(st.staged), letter(st.unstaged), b' '])?;
+            if let Some(from) = self.renames.get(path) {
+                out.write_all(&quote_path(from))?;
+                out.write_all(b" -> ")?;
+            }
             out.write_all(&quote_path(path))?;
             out.write_all(b"\n")?;
         }

@@ -710,3 +710,136 @@ fn abort_with_only_unresolved_files_restores_untouched_versions() {
     }
     compare_recovery(r, other.path());
 }
+
+#[test]
+fn staged_renames_match_git() {
+    let repo = tempdir().unwrap();
+    let r = repo.path();
+    mini(r, &["init"]);
+    for (i, data) in [
+        b"aa\nbb\n".as_slice(),
+        b"cc\ndd\n",
+        b"ee\nff\n",
+        b"",
+        b"\0abc",
+        b"copy",
+        b"copy",
+        b"stay",
+    ]
+    .iter()
+    .enumerate()
+    {
+        put(r, &format!("old {i}"), data);
+    }
+    commit(r, "base");
+    for i in 0..7 {
+        fs::rename(r.join(format!("old {i}")), r.join(format!("new{i}"))).unwrap();
+    }
+    put(r, "new0", b"aa\nzzz\n");
+    put(r, "new1", b"cc\nzz\n");
+    put(r, "new2", b"ee\nz\n");
+    put(r, "copy", b"stay");
+    git(r, &["add", "."]);
+    put(r, "new1", b"later");
+    assert_eq!(
+        mini(r, &["status"]),
+        git(r, &["status", "--porcelain", "--find-renames"])
+    );
+    for filter in [vec![], vec!["old 1"], vec!["new1"], vec!["old 1", "new1"]] {
+        let mut args = vec!["diff", "--cached", "-U0"];
+        args.extend(filter);
+        let actual = mini(r, &args);
+        args.insert(3, "--");
+        args.insert(2, "--find-renames");
+        let expected = git(r, &args);
+        assert_eq!(
+            String::from_utf8_lossy(&actual),
+            String::from_utf8_lossy(&expected)
+        );
+    }
+}
+
+#[test]
+fn merge_renames_match_git() {
+    for case in ["edit", "delete", "diverge", "add", "overlap", "same"] {
+        let repo = diverge(
+            |r| put(r, "old", b"one\ntwo\nthree\nfour\n"),
+            |r| match case {
+                "delete" => fs::remove_file(r.join("old")).unwrap(),
+                "diverge" => fs::rename(r.join("old"), r.join("other")).unwrap(),
+                "add" => put(r, "new", b"other\n"),
+                "overlap" => put(r, "old", b"ours\ntwo\nthree\nfour\n"),
+                "same" => fs::rename(r.join("old"), r.join("new")).unwrap(),
+                _ => put(r, "old", b"one\ntwo\nthree\nlast\n"),
+            },
+            |r| {
+                fs::rename(r.join("old"), r.join("new")).unwrap();
+                if matches!(case, "edit" | "overlap" | "same") {
+                    put(r, "new", b"first\ntwo\nthree\nfour\n");
+                }
+            },
+        );
+        for reverse in [false, true] {
+            let a = copy(repo.path());
+            let r = a.path();
+            if reverse {
+                git(r, &["checkout", "feature"]);
+            }
+            let b = copy(r);
+            let args = [
+                "merge",
+                "-m",
+                "merge",
+                if reverse { "main" } else { "feature" },
+            ];
+            let clean = matches!(case, "edit" | "same");
+            run(b.path(), GIT, &args, clean);
+            run(r, MINI, &args, clean);
+            if clean {
+                completed(r, b.path());
+                continue;
+            }
+            compare(r, b.path());
+            let resolution = copy(r);
+            put(resolution.path(), "new", b"resolved\n");
+            mini(resolution.path(), &["add", "."]);
+            mini(resolution.path(), &["merge", "--continue"]);
+            git(resolution.path(), &["fsck", "--strict"]);
+            mini(r, &["merge", "--abort"]);
+            git(b.path(), &["merge", "--abort"]);
+            compare(r, b.path());
+        }
+    }
+}
+
+#[test]
+fn rename_destination_obstruction_preserves_checkout() {
+    let repo = diverge(
+        |r| put(r, "old", b"base\n"),
+        |r| put(r, "old", b"edited\n"),
+        |r| fs::rename(r.join("old"), r.join("new")).unwrap(),
+    );
+    let r = repo.path();
+    put(r, "new", b"untracked");
+    let before = copy(r);
+    run(r, MINI, &["merge", "feature"], false);
+    compare(r, before.path());
+    assert!(!r.join(".git/MERGE_HEAD").exists());
+}
+
+#[test]
+fn two_sources_renamed_to_one_destination() {
+    let repo = diverge(
+        |r| {
+            put(r, "a", b"left\n");
+            put(r, "b", b"right\n");
+        },
+        |r| fs::rename(r.join("a"), r.join("new")).unwrap(),
+        |r| fs::rename(r.join("b"), r.join("new")).unwrap(),
+    );
+    let r = repo.path();
+    let other = copy(r);
+    run(r, MINI, &["merge", "feature"], false);
+    run(other.path(), GIT, &["merge", "feature"], false);
+    compare(r, other.path());
+}

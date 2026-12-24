@@ -17,6 +17,7 @@ pub mod object;
 pub mod patch;
 mod rebase;
 mod reflog;
+mod rename;
 mod replay;
 pub mod repo;
 mod reset;
