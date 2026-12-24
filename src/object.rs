@@ -24,7 +24,7 @@ pub struct ObjectId([u8; ID_LEN]);
 
 impl ObjectId {
     /// Wraps raw digest bytes.
-    pub fn from_bytes(bytes: [u8; ID_LEN]) -> Self {
+    pub const fn from_bytes(bytes: [u8; ID_LEN]) -> Self {
         Self(bytes)
     }
 
