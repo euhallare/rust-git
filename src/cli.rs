@@ -94,6 +94,11 @@ pub enum Command {
         #[arg(value_name = "show|ref", num_args = 0..=2)]
         args: Vec<String>,
     },
+    /// Pack objects reachable from HEAD and local refs
+    Repack {
+        #[arg(short = 'a', required = true)]
+        all: bool,
+    },
     /// Create an empty repository (or re-initialize an existing one)
     Init {
         /// Directory to initialize; created if missing

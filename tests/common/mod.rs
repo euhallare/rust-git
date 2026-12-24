@@ -9,6 +9,11 @@ pub const MINI: &str = env!("CARGO_BIN_EXE_mini-git");
 
 pub fn command(root: &Path, bin: &str) -> Command {
     let mut cmd = Command::new(bin);
+    // Background maintenance can remove objects/maintenance.lock while
+    // copy() is taking a snapshot of the fixture for comparison.
+    if bin == "git" {
+        cmd.args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"]);
+    }
     cmd.current_dir(root)
         .env_clear()
         .env("GIT_CONFIG_GLOBAL", "/dev/null")

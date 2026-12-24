@@ -37,6 +37,8 @@ fn mini_git(args: &[&str], cwd: &Path) -> Output {
 
 fn git_at(args: &[&str], cwd: &Path, date: &str) -> Output {
     let mut cmd = Command::new("git");
+    // Keep background maintenance from racing copy_repo() in .git/objects.
+    cmd.args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"]);
     cmd.args(args).current_dir(cwd);
     isolated(&mut cmd, date).output().unwrap()
 }

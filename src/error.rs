@@ -54,7 +54,10 @@ pub enum Error {
     #[error("invalid object id: {0:?}")]
     InvalidObjectId(String),
 
-    /// No loose object exists for this id.
+    #[error("invalid pack: {0}")]
+    Pack(&'static str),
+
+    /// No object exists for this id.
     #[error("object {0} not found")]
     ObjectNotFound(ObjectId),
 

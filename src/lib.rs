@@ -14,6 +14,7 @@ pub mod ignore;
 pub mod index;
 pub mod merge;
 pub mod object;
+mod pack;
 pub mod patch;
 mod rebase;
 mod reflog;
@@ -87,6 +88,7 @@ pub fn run(cli: Cli) -> Result<()> {
             skip,
             abort,
         ),
+        Command::Repack { .. } => pack::write::repack(&Repository::discover(Path::new("."))?),
         Command::Init { path } => {
             let (repo, outcome) = Repository::init(&path)?;
             let verb = match outcome {
@@ -255,7 +257,7 @@ enum CatMode {
     Size,
 }
 
-/// `cat-file (-p|-t|-s) <id>`. `-p` prints blobs and commits as raw bytes and
+/// `cat-file (-p|-t|-s) <id>`. `-p` prints blobs, tags and commits as raw bytes and
 /// trees like `ls-tree`; `-t` and `-s` work for every object kind.
 fn cat_file(mode: CatMode, id: &ObjectId) -> Result<()> {
     let repo = Repository::discover(Path::new("."))?;
@@ -267,7 +269,7 @@ fn cat_file(mode: CatMode, id: &ObjectId) -> Result<()> {
         CatMode::Pretty => {}
     }
     match obj.kind {
-        ObjectKind::Blob | ObjectKind::Commit => {
+        ObjectKind::Blob | ObjectKind::Commit | ObjectKind::Tag => {
             // Raw bytes, no added newline: the content is printed exactly as stored.
             out.write_all(&obj.content).map_err(stdout_err)?;
             out.flush().map_err(stdout_err)
@@ -278,7 +280,6 @@ fn cat_file(mode: CatMode, id: &ObjectId) -> Result<()> {
             }
             out.flush().map_err(stdout_err)
         }
-        other => Err(Error::UnsupportedKind(other)),
     }
 }
 

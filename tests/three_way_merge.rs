@@ -10,7 +10,12 @@ const MINI: &str = env!("CARGO_BIN_EXE_mini-git");
 const GIT: &str = "git";
 
 fn run(root: &Path, bin: &str, args: &[&str], success: bool) -> Output {
-    let out = Command::new(bin)
+    let mut cmd = Command::new(bin);
+    // Keep background maintenance from racing copy() in .git/objects.
+    if bin == GIT {
+        cmd.args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"]);
+    }
+    let out = cmd
         .args(args)
         .current_dir(root)
         .env_clear()

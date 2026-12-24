@@ -43,6 +43,7 @@ pub enum Head {
 #[derive(Debug)]
 pub struct Repository {
     git_dir: PathBuf,
+    packs: std::sync::OnceLock<Vec<crate::pack::Pack>>,
 }
 
 impl Repository {
@@ -71,7 +72,13 @@ impl Repository {
 
         // Store an absolute path so later commands don't depend on the cwd.
         let git_dir = fs::canonicalize(&git_dir).map_err(Error::at(&git_dir))?;
-        Ok((Self { git_dir }, outcome))
+        Ok((
+            Self {
+                git_dir,
+                packs: Default::default(),
+            },
+            outcome,
+        ))
     }
 
     /// Finds the repository containing `start` by walking up through parents.
@@ -80,7 +87,10 @@ impl Repository {
         for dir in start.ancestors() {
             let candidate = dir.join(GIT_DIR_NAME);
             if candidate.join("HEAD").is_file() && candidate.join("objects").is_dir() {
-                return Ok(Self { git_dir: candidate });
+                return Ok(Self {
+                    git_dir: candidate,
+                    packs: Default::default(),
+                });
             }
         }
         Err(Error::NotARepository)
@@ -138,12 +148,25 @@ impl Repository {
         Ok(id)
     }
 
-    /// Reads, decompresses and verifies a loose object.
+    fn packs(&self) -> Result<&[crate::pack::Pack]> {
+        if self.packs.get().is_none() {
+            let packs = crate::pack::discover(&self.git_dir.join("objects/pack"))?;
+            let _ = self.packs.set(packs);
+        }
+        Ok(self.packs.get().unwrap())
+    }
+
+    /// Reads and verifies a loose or packed object.
     pub fn read_object(&self, id: &ObjectId) -> Result<Object> {
         let path = self.loose_path(id);
         let compressed = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                for pack in self.packs()? {
+                    if let Some(obj) = pack.read(*id)? {
+                        return Ok(obj);
+                    }
+                }
                 return Err(Error::ObjectNotFound(*id));
             }
             Err(e) => return Err(Error::at(&path)(e)),
@@ -276,7 +299,7 @@ impl Repository {
         Ok(true)
     }
 
-    /// Loose objects whose hex id starts with `prefix` (at least 4 hex digits).
+    /// Loose and packed objects whose hex id starts with `prefix` (at least 4 hex digits).
     pub fn find_by_prefix(&self, prefix: &str) -> Result<Vec<ObjectId>> {
         let prefix = prefix.to_ascii_lowercase();
         if prefix.len() < 4 || !prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -284,12 +307,17 @@ impl Repository {
         }
         let (dir_name, rest) = prefix.split_at(2);
         let dir = self.git_dir.join("objects").join(dir_name);
+        let mut ids = Vec::new();
+        for pack in self.packs()? {
+            pack.prefix(&prefix, &mut ids);
+        }
+        ids.sort_unstable();
+        ids.dedup();
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(ids),
             Err(e) => return Err(Error::at(&dir)(e)),
         };
-        let mut ids = Vec::new();
         for entry in entries {
             let entry = entry.map_err(Error::at(&dir))?;
             let name = entry.file_name();
@@ -303,6 +331,7 @@ impl Repository {
             }
         }
         ids.sort();
+        ids.dedup();
         Ok(ids)
     }
 
