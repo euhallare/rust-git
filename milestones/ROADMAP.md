@@ -1,9 +1,9 @@
 # Mini-git roadmap
 
-Milestones 9–19 cover three-way merges, recovery, selective file operations,
+Milestones 9–20 cover three-way merges, recovery, selective file operations,
 reflogs, cherry-pick, revert, stash, rebase, rename detection,
-packfiles, delta compression and local and SSH clone, fetch and push.
-Garbage collection and repository integrity are next.
+packfiles, delta compression, local and SSH transfers, garbage collection
+and repository integrity. All milestones on this roadmap are complete.
 
 | # | Milestone | Status | Difficulty | What should work by the end |
 |---|---|---|---|---|
@@ -18,7 +18,7 @@ Garbage collection and repository integrity are next.
 | 17 | [Packfiles and delta compression](17-packfiles-and-delta-compression.md) | Complete | Very hard | Locate packed objects, reconstruct delta chains, and produce packs that Git can read and verify. |
 | 18 | [Local clone, fetch, and push](18-local-clone-fetch-and-push.md) | Complete | Very hard | Transfer objects between local repositories, update remote-tracking refs, and reject unsafe ref updates. |
 | 19 | [Network transport and remote synchronization](19-network-transport-and-remote-synchronization.md) | Complete | Very hard | Clone, fetch and push over SSH using Git protocol v0. Verify incoming packs and confirm remote updates before refreshing tracking refs. |
-| 20 | Garbage collection and repository integrity | Proposed | Very hard | Check object connectivity, report corruption, repack reachable data, and protect recoverable objects during pruning. |
+| 20 | [Garbage collection and repository integrity](20-garbage-collection-and-repository-integrity.md) | Complete | Very hard | Check object connectivity, report corruption, repack reachable data, and protect recoverable objects during pruning. |
 
 ## How to track progress
 
