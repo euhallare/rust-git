@@ -29,13 +29,20 @@ pub(super) fn distance(input: &mut &[u8]) -> Result<usize> {
     }
     Ok(n)
 }
-pub(super) fn apply(base: &[u8], mut code: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn apply(base: &[u8], code: &[u8]) -> Result<Vec<u8>> {
+    apply_limited(base, code, usize::MAX)
+}
+
+pub(super) fn apply_limited(base: &[u8], mut code: &[u8], limit: usize) -> Result<Vec<u8>> {
     let first = byte(&mut code)?;
     if size(&mut code, first, 7)? != base.len() {
         return Err(Error::Pack("wrong delta base length"));
     }
     let first = byte(&mut code)?;
     let len = size(&mut code, first, 7)?;
+    if len > limit {
+        return Err(Error::Pack("expanded pack too large"));
+    }
     let mut out = Vec::new();
     while !code.is_empty() {
         let op = byte(&mut code)?;
