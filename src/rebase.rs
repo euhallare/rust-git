@@ -40,6 +40,18 @@ fn foreign(repo: &Repository) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn recovery_roots(repo: &Repository) -> Result<Vec<ObjectId>> {
+    foreign(repo)?;
+    if !exists(&repo.git_dir().join(STATE))? {
+        return Ok(Vec::new());
+    }
+    let state = State::load(repo)?;
+    let mut ids = vec![state.original, state.onto, state.tip];
+    ids.extend(state.writing);
+    ids.extend(state.steps.into_iter().map(|(_, id)| id));
+    Ok(ids)
+}
+
 pub(crate) fn ensure_idle(repo: &Repository) -> Result<()> {
     foreign(repo)?;
     if exists(&repo.git_dir().join(STATE))? {
