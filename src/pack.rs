@@ -66,16 +66,25 @@ pub(crate) fn discover(dir: &Path) -> Result<Vec<Pack>> {
         let path = file.map_err(Error::at(dir))?.path();
         if path.extension().is_some_and(|e| e == "idx") {
             let pack = path.with_extension("pack");
-            packs.push(Pack::parse(
-                fs::read(&pack).map_err(Error::at(&pack))?,
-                &fs::read(&path).map_err(Error::at(&path))?,
-            )?);
+            packs.push(Pack::open(&pack)?);
         }
     }
     Ok(packs)
 }
 
 impl Pack {
+    pub(crate) fn open(path: &Path) -> Result<Self> {
+        let index = path.with_extension("idx");
+        Self::parse(
+            fs::read(path).map_err(Error::at(path))?,
+            &fs::read(&index).map_err(Error::at(&index))?,
+        )
+    }
+
+    pub(crate) fn ids(&self) -> impl Iterator<Item = ObjectId> + '_ {
+        self.entries.iter().map(|entry| entry.0)
+    }
+
     fn parse(data: Vec<u8>, index: &[u8]) -> Result<Self> {
         let mut body = verified(&data)?;
         let end = body.len();
@@ -243,6 +252,10 @@ fn inflate(input: &[u8], size: usize) -> Result<Vec<u8>> {
 }
 
 fn inflate_one(input: &mut &[u8], size: usize) -> Result<Vec<u8>> {
+    inflate_stream(input, Some(size))
+}
+
+pub(crate) fn inflate_stream(input: &mut &[u8], size: Option<usize>) -> Result<Vec<u8>> {
     let mut z = Decompress::new(true);
     let mut result = Vec::new();
     let mut buf = [0; 16384];
@@ -252,7 +265,7 @@ fn inflate_one(input: &mut &[u8], size: usize) -> Result<Vec<u8>> {
             .decompress(&input[start..], &mut buf, FlushDecompress::None)
             .map_err(|_| Error::Pack("bad zlib stream"))?;
         let n = z.total_out() as usize;
-        if n > size {
+        if size.is_some_and(|size| n > size) {
             return Err(Error::Pack("inflated entry too long"));
         }
         if n == result.len() && start == z.total_in() as usize && status != Status::StreamEnd {
@@ -260,7 +273,7 @@ fn inflate_one(input: &mut &[u8], size: usize) -> Result<Vec<u8>> {
         }
         result.extend_from_slice(&buf[..n - result.len()]);
         if status == Status::StreamEnd {
-            if n != size {
+            if size.is_some_and(|size| n != size) {
                 return Err(Error::Pack("incorrect entry length"));
             }
             *input = &input[z.total_in() as usize..];
