@@ -86,30 +86,51 @@ fn index(mut rows: Vec<(ObjectId, u32, usize)>, checksum: ObjectId) -> Vec<u8> {
     idx
 }
 
+// Only on-disk packs need an index. Wire packs can omit offset deltas
+// when the receiver does not advertise ofs-delta.
+pub(crate) fn wire_pack(repo: &Repository, ids: &[ObjectId], deltas: bool) -> Result<Vec<u8>> {
+    Ok(encode(repo, ids, deltas, None)?.0)
+}
+
+fn encode(
+    repo: &Repository,
+    ids: &[ObjectId],
+    deltas: bool,
+    mut rows: Option<&mut Vec<(ObjectId, u32, usize)>>,
+) -> Result<(Vec<u8>, ObjectId)> {
+    let count = u32::try_from(ids.len()).map_err(|_| Error::Pack("too many objects"))?;
+    let mut data = HEADER.to_vec();
+    data.extend_from_slice(&count.to_be_bytes());
+    let mut window = VecDeque::new();
+
+    for &name in ids {
+        let obj = repo.read_object(&name)?;
+        let offset = data.len();
+        let (bytes, depth) = best_entry(&obj, offset, &window)?;
+        if let Some(rows) = &mut rows {
+            rows.push((name, crc(&bytes), offset));
+        }
+        data.extend(bytes);
+        if window.len() == 32 {
+            window.pop_front();
+        }
+        if deltas {
+            window.push_back(Base { obj, offset, depth });
+        }
+    }
+    drop(window);
+    let checksum = digest(&data);
+    data.extend_from_slice(checksum.as_bytes());
+    Ok((data, checksum))
+}
+
 pub(crate) fn repack(repo: &Repository) -> Result<()> {
     let ids = reachable(repo)?;
     if ids.is_empty() {
         return Ok(());
     }
-    let count = u32::try_from(ids.len()).map_err(|_| Error::Pack("too many objects"))?;
-    let mut data = HEADER.to_vec();
-    data.extend_from_slice(&count.to_be_bytes());
-    let mut window = VecDeque::new();
     let mut rows = Vec::new();
-    for name in ids {
-        let obj = repo.read_object(&name)?;
-        let offset = data.len();
-        let (bytes, depth) = best_entry(&obj, offset, &window)?;
-        rows.push((name, crc(&bytes), offset));
-        data.extend(bytes);
-        if window.len() == 32 {
-            window.pop_front();
-        }
-        window.push_back(Base { obj, offset, depth });
-    }
-    drop(window);
-    let checksum = digest(&data);
-    data.extend_from_slice(checksum.as_bytes());
+    let (data, checksum) = encode(repo, &ids, true, Some(&mut rows))?;
     let idx = index(rows, checksum);
     let pack = Pack::parse(data, &idx)?;
     for &(name, _) in &pack.entries {
@@ -178,6 +199,28 @@ mod tests {
         data.extend_from_slice(sum.as_bytes());
         let pack = Pack::parse(data, &index(rows, sum)).unwrap();
         assert_eq!(pack.read(target).unwrap().unwrap().content, versions[2]);
+    }
+
+    #[test]
+    fn wire_pack_resolves_forward_references_but_rejects_thin_packs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (repo, _) = Repository::init(tmp.path()).unwrap();
+        let base = b"prefix---0";
+        let target = b"prefix---1";
+        let id = repo.write_object(ObjectKind::Blob, base).unwrap();
+        let mut bytes = entry(7, 0, &delta::encode(base, target).unwrap()).unwrap();
+        bytes.splice(1..1, id.as_bytes().iter().copied());
+        let (thin, _, _) = single(target, &bytes, 12);
+        assert!(crate::pack::unpack(&repo, &thin).is_err());
+
+        let mut data = HEADER.to_vec();
+        data.extend_from_slice(&2u32.to_be_bytes());
+        data.extend(bytes);
+        data.extend(entry(3, 0, base).unwrap());
+        data.extend_from_slice(digest(&data).as_bytes());
+        crate::pack::unpack(&repo, &data).unwrap();
+        let result = hash_object(ObjectKind::Blob, target);
+        assert_eq!(repo.read_object(&result).unwrap().content, target);
     }
 
     #[test]
