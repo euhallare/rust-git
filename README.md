@@ -11,8 +11,11 @@ Built as a learning project: no Git libraries, only `sha1`, `flate2` and `hex` f
 | Command | What it does |
 |---|---|
 | `init [path]` | Create `.git/` (objects, refs, HEAD, config) |
+| `clone <source> <directory>` | Clone a local repository and configure `origin` and the default branch |
+| `fetch [remote]` | Refresh tracking refs and `FETCH_HEAD` from a local remote (default `origin`) |
+| `push <remote> <branch>` | Create or fast-forward the same branch in a local repository |
 | `hash-object [-w] <file>` | Hash a file as a blob, optionally storing it |
-| `repack -a` | Pack objects reachable from HEAD and loose refs, retaining existing object files |
+| `repack -a` | Pack objects reachable from HEAD and all refs, retaining existing object files |
 | `cat-file (-p\|-t\|-s) <id>` | Print an object's content, type or size |
 | `add <path>...` | Stage files, directories or deletions (writes the v2 index) |
 | `restore [-s <source>] [-S] [-W] [--] <path>...` | Restore selected index entries or working files |
@@ -44,11 +47,53 @@ Built as a learning project: no Git libraries, only `sha1`, `flate2` and `hex` f
 | `reset [<rev>] -- <path>...` | Restore selected index entries without moving HEAD or editing files |
 | `checkout [-b] <branch\|commit-id>` | Switch snapshots; refuses to overwrite local changes |
 
+## Local clone, fetch, and push
+
+Start with a local repository whose default branch is `main`. For a shared
+destination you can create a bare repository with Git.
+
+```sh
+git clone --bare project shared.git
+mini-git clone shared.git alice
+mini-git clone shared.git bob
+cd alice
+echo "Review the changes" >> notes.txt
+mini-git add notes.txt
+mini-git commit -m "Add review note"
+mini-git push origin main
+cd ../bob
+mini-git fetch origin
+mini-git log --oneline origin/main
+mini-git merge origin/main
+```
+
+Clone accepts a bare or ordinary local repository and an absent or empty
+destination. It configures an absolute path for `origin`, copies tags,
+creates tracking refs for source branches and checks out the default
+branch. An empty source keeps its unborn branch name. A detached source
+produces a detached checkout.
+
+Fetch updates tracking refs, including rewritten tips, and records the
+upstream branch first in `FETCH_HEAD`. Your branch, index and working files
+stay in place until you choose to merge. Fetch uses the configured
+`+refs/heads/*:refs/remotes/<remote>/*` mapping. It does not prune deleted
+branches or fetch new tags.
+
+Push accepts one local branch and rejects divergent updates and pushes to
+a checked-out branch in an ordinary repository. If the destination accepts
+the push but the local tracking update fails, run `mini-git fetch origin`
+to refresh it. Both commands use remote settings in the repository config.
+
+Use trusted local SHA-1 repositories with file-based refs. Transfers read
+loose or packed objects and write missing objects as independent loose
+files. Network URLs, custom push URLs, linked worktree destinations,
+force pushes, server hooks and arbitrary refspecs are unsupported.
+
 ## Packing objects
 
 Run `mini-git repack -a` to write a self-contained pack and matching index
 under `.git/objects/pack`. It includes objects reachable from HEAD and
-loose refs, including annotated tags. It keeps existing loose objects and
+loose and packed refs, including annotated tags. It keeps existing loose objects and
 older packs, so a repack can increase disk usage. An empty repository
 produces no pack.
 
@@ -66,8 +111,7 @@ an offset delta only when it saves space. It caps chains at 16 levels.
 
 The reader caches complete packs in memory and the writer builds its
 output in memory. Large repositories can require substantial RAM.
-Packed refs, thin packs and pruning are unsupported. Use `git repack`
-for test fixtures that need packed objects while keeping loose refs.
+Thin packs and pruning are unsupported.
 
 ## Restoring and removing files
 
@@ -357,6 +401,8 @@ worktree.rs  index.rs      checkout.rs    history.rs
   SHA-1)          entries)     message cleanup)
 ```
 
+`remote.rs` handles local transfers. `graph.rs` checks reachable objects for transfers and repacking. `refs.rs` resolves loose and packed refs, including symbolic remote defaults.
+
 `pack.rs` validates packs and indexes, `pack/delta.rs` handles delta instructions and `pack/write.rs` walks reachable objects and publishes packs.
 
 `status.rs` (three-way comparison) and `ignore.rs` (`.gitignore` patterns) sit beside `worktree.rs`. `revision.rs` parses revisions, `branch.rs` manages `refs/heads`, and `merge.rs` joins histories (`history.rs` supplies merge bases). `replay.rs` applies or reverses one commit using the same planner. `merge/three_way.rs` compares paths and modes. `merge/content.rs` aligns lines using histogram diff with a Myers fallback, then refines overlapping edits into conflict regions. `diff.rs` is a pure line-diff library (Myers with Git's pre- and post-processing) and `patch.rs` turns repository state into `git diff` output. `date.rs`, `config.rs` and `identity.rs` are small leaf modules (timestamps, config reading, author resolution).
@@ -372,7 +418,7 @@ worktree.rs  index.rs      checkout.rs    history.rs
 
 ## Limitations
 
-`.gitignore` without POSIX classes or the global ignore file, `status` without the long format, `diff` without Git's indent heuristic or the speed heuristics for huge edit scripts, no `^{type}` revision syntax, no packed refs, numeric reflog selectors only, no remotes, index v2 only, UTC default timezone. Unix only.
+`.gitignore` without POSIX classes or the global ignore file, `status` without the long format, `diff` without Git's indent heuristic or the speed heuristics for huge edit scripts, no `^{type}` revision syntax, numeric reflog selectors only, local filesystem remotes only, index v2 only, UTC default timezone. Unix only.
 
 Three-way merges require a single best common ancestor. They reject file/directory collisions, incompatible
 concurrent type changes, and submodule changes. Octopus merges, custom merge
