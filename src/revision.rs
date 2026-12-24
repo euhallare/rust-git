@@ -10,10 +10,10 @@
 //! ```
 //!
 //! A base is looked up in Git's order: full id, then refs (`<name>`,
-//! `refs/<name>`, `refs/tags/<name>`, `refs/heads/<name>`), then abbreviated
+//! `refs/<name>`, tags, local branches and remote-tracking refs), then abbreviated
 //! ids, so a branch named `abcd` beats an object starting with `abcd`.
 //! HEAD and local branches accept a numeric `@{N}` before any suffix.
-//! Not supported: date selectors, `^{type}`, `:path`, `:/text` and packed refs.
+//! Not supported: date selectors, `^{type}`, `:path`, `:/text`.
 
 use crate::error::{Error, Result};
 use crate::object::{ObjectId, ObjectKind};
@@ -104,6 +104,14 @@ fn resolve_base(repo: &Repository, name: &str) -> Result<Option<ObjectId>> {
     if name == "HEAD" {
         return repo.head_commit();
     }
+    if name == "FETCH_HEAD" {
+        let file = repo.git_dir().join(name);
+        return match std::fs::read_to_string(&file) {
+            Ok(text) => text.split_whitespace().next().map(str::parse).transpose(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(Error::at(&file)(e)),
+        };
+    }
     if matches!(
         name,
         "REBASE_HEAD" | "ORIG_HEAD" | "CHERRY_PICK_HEAD" | "REVERT_HEAD"
@@ -115,6 +123,8 @@ fn resolve_base(repo: &Repository, name: &str) -> Result<Option<ObjectId>> {
         format!("refs/{name}"),
         format!("refs/tags/{name}"),
         format!("refs/heads/{name}"),
+        format!("refs/remotes/{name}"),
+        format!("refs/remotes/{name}/HEAD"),
     ] {
         // Names that can't be refs (`..`, empty parts, ...) simply don't match.
         if validate_ref_name(&candidate).is_err() {
@@ -146,7 +156,7 @@ pub fn abbreviated_ref(repo: &Repository, spec: &str) -> Result<String> {
             Head::Detached(_) => "HEAD".to_owned(),
         });
     }
-    for prefix in ["refs/heads/", "refs/tags/"] {
+    for prefix in ["refs/heads/", "refs/tags/", "refs/remotes/"] {
         let full = format!("{prefix}{spec}");
         if validate_ref_name(&full).is_ok() && repo.resolve_ref(&full)?.is_some() {
             return Ok(spec.to_owned());
