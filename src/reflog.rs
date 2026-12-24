@@ -30,7 +30,7 @@ pub(crate) fn path(repo: &Repository, name: &str) -> Result<PathBuf> {
 }
 
 pub(crate) struct Entry {
-    old: ObjectId,
+    pub(crate) old: ObjectId,
     pub(crate) new: ObjectId,
     pub(crate) message: String,
 }
