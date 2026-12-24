@@ -79,6 +79,31 @@ Both commands take literal paths relative to the current directory. Use
 rejects an unmerged path. Use `restore --staged` to take its HEAD entry
 or `rm` to resolve by deletion. The merge remains pending.
 
+## Detecting renames
+
+Stage both paths after moving a tracked file.
+
+```sh
+mv notes.txt guide.txt
+mini-git add notes.txt guide.txt
+mini-git status --porcelain
+mini-git diff --cached
+```
+
+An exact move prints `R  notes.txt -> guide.txt` and a 100% similarity
+patch. Later edits appear in the second status column. Before staging,
+the new path is untracked and plain `diff` shows the deletion. Filtering
+a cached diff to only one path shows just that deletion or addition.
+
+Three-way merges carry edits across a move on either branch. Resolve
+conflicting paths with `add` or `rm`, then use `merge --continue`, or
+restore the original checkout with `merge --abort`.
+
+Detection pairs identical blobs first, then compares regular files at
+a 50% similarity threshold. If more than one million candidate pairs
+remain, only exact matches are used. Ambiguous matches can differ from
+Git. Copy detection and directory rename inference are unsupported.
+
 ## Merging diverged branches
 
 Run `mini-git merge feature` from the branch you want to update. Commit any
@@ -319,9 +344,8 @@ worktree.rs  index.rs      checkout.rs    history.rs
 
 ## Limitations
 
-Loose objects only (no packfiles), `.gitignore` without POSIX classes or the global ignore file, `status` without rename detection or the long format, `diff` without Git's indent heuristic, rename detection or the speed heuristics for huge edit scripts, no `^{type}` revision syntax, no packed refs, numeric reflog selectors only, no remotes, index v2 only, abbreviated ids only resolve loose objects, UTC default timezone. Unix only.
+Loose objects only (no packfiles), `.gitignore` without POSIX classes or the global ignore file, `status` without the long format, `diff` without Git's indent heuristic or the speed heuristics for huge edit scripts, no `^{type}` revision syntax, no packed refs, numeric reflog selectors only, no remotes, index v2 only, abbreviated ids only resolve loose objects, UTC default timezone. Unix only.
 
-Three-way merges require a single best common ancestor. They compare paths
-without rename detection and reject file/directory collisions, incompatible
+Three-way merges require a single best common ancestor. They reject file/directory collisions, incompatible
 concurrent type changes, and submodule changes. Octopus merges, custom merge
 drivers, combined diffs, and autostash are unsupported.
