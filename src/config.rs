@@ -30,6 +30,11 @@ impl Config {
         Ok(Self::from_texts(&[global.as_str(), local.as_str()]))
     }
 
+    pub(crate) fn local(git_dir: &Path) -> Result<Self> {
+        let text = read_optional(&git_dir.join("config"))?;
+        Ok(Self::from_texts(&[&text]))
+    }
+
     fn from_texts(texts: &[&str]) -> Self {
         let mut entries = Vec::new();
         for text in texts {

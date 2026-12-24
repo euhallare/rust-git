@@ -59,6 +59,15 @@ pub struct StashApply {
 /// Supported subcommands (one more per milestone).
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Clone a local repository and configure origin
+    Clone { source: PathBuf, directory: PathBuf },
+    /// Fetch branches from a configured local remote
+    Fetch {
+        #[arg(default_value = "origin")]
+        remote: String,
+    },
+    /// Create or fast-forward a branch in a local repository
+    Push { remote: String, branch: String },
     /// Replay the current branch onto an upstream commit
     Rebase {
         /// Edit the order and actions before replaying

@@ -10,6 +10,10 @@ use crate::object::{ObjectId, ObjectKind};
 /// Every way a `mini-git` operation can fail.
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("remote: {0}")]
+    Remote(&'static str),
+    #[error("push succeeded, but the local tracking ref could not be updated: {0}")]
+    Tracking(#[source] Box<Error>),
     #[error("rebase: {0}")]
     Rebase(&'static str),
     #[error(

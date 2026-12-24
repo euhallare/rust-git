@@ -1,8 +1,9 @@
 # Mini-git roadmap
 
-Milestones 9–17 cover three-way merges, recovery, selective file operations,
+Milestones 9–18 cover three-way merges, recovery, selective file operations,
 reflogs, cherry-pick, revert, stash, rebase, rename detection,
-packfiles and delta compression. Local clone, fetch and push are next.
+packfiles, delta compression and local clone, fetch and push.
+Network transport and remote synchronization are next.
 
 | # | Milestone | Status | Difficulty | What should work by the end |
 |---|---|---|---|---|
@@ -15,7 +16,7 @@ packfiles and delta compression. Local clone, fetch and push are next.
 | 15 | [Rebase](15-rebase.md) | Complete | Very hard | Replay commits onto a new base, resume after conflicts, and support interactive reordering, squashing, and dropping. |
 | 16 | [Rename detection](16-rename-detection.md) | Complete | Hard | Recognize exact and similar renames in status and diff, then use those matches in three-way merges. |
 | 17 | [Packfiles and delta compression](17-packfiles-and-delta-compression.md) | Complete | Very hard | Locate packed objects, reconstruct delta chains, and produce packs that Git can read and verify. |
-| 18 | Local clone, fetch, and push | Proposed | Very hard | Transfer objects between local repositories, update remote-tracking refs, and reject unsafe ref updates. |
+| 18 | [Local clone, fetch, and push](18-local-clone-fetch-and-push.md) | Complete | Very hard | Transfer objects between local repositories, update remote-tracking refs, and reject unsafe ref updates. |
 | 19 | Network transport and remote synchronization | Proposed | Very hard | Negotiate refs and transfer packs over a supported Git transport. Keep credentials out of logs and remote URLs. |
 | 20 | Garbage collection and repository integrity | Proposed | Very hard | Check object connectivity, report corruption, repack reachable data, and protect recoverable objects during pruning. |
 

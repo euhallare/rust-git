@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::commit::Commit;
 use crate::error::{Error, Result};
 use crate::object::{self, Object, ObjectId, ObjectKind};
+use crate::refs::Packed;
 use crate::tree::{self, TreeEntry};
 
 /// Name of the repository directory inside a working tree.
@@ -81,6 +82,53 @@ impl Repository {
         ))
     }
 
+    /// Open an exact local remote, without walking into a parent repository.
+    pub(crate) fn open_local(root: &Path) -> Result<(Self, bool)> {
+        let nested = root.join(GIT_DIR_NAME);
+        let git_dir = if nested.is_dir() {
+            nested
+        } else {
+            root.to_owned()
+        };
+        if git_dir.is_symlink()
+            || !git_dir.join("HEAD").is_file()
+            || !git_dir.join("objects").is_dir()
+            || !git_dir.join("refs").is_dir()
+        {
+            return Err(Error::NotARepository);
+        }
+        for item in [
+            "config",
+            "HEAD",
+            "refs",
+            "objects",
+            "objects/pack",
+            "packed-refs",
+        ] {
+            if git_dir.join(item).is_symlink() {
+                return Err(Error::Remote("symlink in remote metadata"));
+            }
+        }
+        let config = crate::config::Config::local(&git_dir)?;
+        if config
+            .get("extensions.objectformat")
+            .is_some_and(|v| v != "sha1")
+            || config
+                .get("extensions.refstorage")
+                .is_some_and(|v| v != "files")
+        {
+            return Err(Error::Unsupported("local repository format"));
+        }
+        let bare = config.get("core.bare") == Some("true");
+        Ok((
+            Self {
+                git_dir,
+                packs: Default::default(),
+            },
+            bare,
+        ))
+    }
+
     /// Finds the repository containing `start` by walking up through parents.
     pub fn discover(start: &Path) -> Result<Self> {
         let start = fs::canonicalize(start).map_err(Error::at(start))?;
@@ -104,6 +152,19 @@ impl Repository {
     /// The working tree: the directory that contains `.git`.
     pub fn work_tree(&self) -> &Path {
         self.git_dir.parent().unwrap_or(&self.git_dir)
+    }
+
+    /// Object paths used for transfers must stay inside the repository.
+    pub(crate) fn check_object_path(&self, id: &ObjectId) -> Result<()> {
+        let path = self.loose_path(id);
+        if path
+            .ancestors()
+            .take_while(|p| *p != self.git_dir())
+            .any(|p| p.is_symlink())
+        {
+            return Err(Error::Remote("symlink in object path"));
+        }
+        Ok(())
     }
 
     /// Stores an object as a loose file and returns its id.
@@ -248,40 +309,29 @@ impl Repository {
         )
     }
 
-    /// Reads a loose ref such as `refs/heads/main`; `None` if it doesn't exist.
-    ///
-    /// Packed refs (`packed-refs`) and symbolic refs are not supported yet.
-    pub fn resolve_ref(&self, name: &str) -> Result<Option<ObjectId>> {
-        validate_ref_name(name)?;
-        let path = self.git_dir.join(name);
-        match fs::read_to_string(&path) {
-            Ok(text) => text.trim().parse().map(Some),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(Error::at(&path)(e)),
-        }
-    }
-
-    /// Every loose ref below `prefix` (e.g. `refs/heads`), sorted by full name.
-    ///
-    /// `.lock` files are skipped. Packed refs are not supported.
+    /// List refs in name order, with loose records overriding packed ones.
     pub fn list_refs(&self, prefix: &str) -> Result<Vec<(String, ObjectId)>> {
         validate_ref_name(&format!("{prefix}/x"))?;
-        let mut found = Vec::new();
-        collect_refs(&self.git_dir.join(prefix), prefix, &mut found)?;
-        found.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(found)
+        let dir = self.ref_path_without_symlinks(prefix)?;
+        let mut found = Packed::read(self)?.below(prefix);
+        collect_refs(self, &dir, prefix, &mut found)?;
+        Ok(found.into_iter().collect())
     }
 
-    /// Deletes a loose ref and any directories it leaves empty. Returns
-    /// whether the ref existed.
+    /// Remove both copies so a packed tip cannot reappear.
     pub fn delete_ref(&self, name: &str) -> Result<bool> {
-        validate_ref_name(name)?;
-        let path = self.git_dir.join(name);
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(Error::at(&path)(e)),
+        let path = self.ref_path(name)?;
+        if self.resolve_ref(name)?.is_none() {
+            return Ok(false);
         }
+        let lock = LockedWrite::prepare(&path, &[])?;
+        if let Some(packed) = Packed::removal(self, name)? {
+            packed.commit()?;
+        }
+        if path.try_exists().map_err(Error::at(&path))? {
+            fs::remove_file(&path).map_err(Error::at(&path))?;
+        }
+        drop(lock);
         // `refs/heads/feature/x` leaves `refs/heads/feature/` behind; tidy up,
         // but never remove the standard `refs/heads` and `refs/tags`.
         let keep = [
@@ -361,8 +411,8 @@ impl Repository {
         id: ObjectId,
         start: &str,
     ) -> Result<RefUpdate> {
-        validate_ref_name(name)?;
-        let tip = LockedWrite::prepare(&self.git_dir.join(name), format!("{id}\n").as_bytes())?;
+        Packed::read(self)?.check_name(name)?;
+        let tip = LockedWrite::prepare(&self.ref_path(name)?, format!("{id}\n").as_bytes())?;
         let record =
             crate::reflog::action(self, None, id, &format!("branch: Created from {start}"))?;
         Ok(RefUpdate(vec![
@@ -373,8 +423,9 @@ impl Repository {
 
     /// Points a ref (e.g. `refs/heads/main`) at `id`, creating it if needed.
     pub fn update_ref(&self, name: &str, id: &ObjectId) -> Result<()> {
-        validate_ref_name(name)?;
-        write_ref_file(&self.git_dir.join(name), id)
+        let path = self.ref_path(name)?;
+        Packed::read(self)?.check_name(name)?;
+        write_ref_file(&path, id)
     }
 
     /// Moves whatever `HEAD` points at: the current branch, or `HEAD` itself
@@ -392,7 +443,12 @@ impl Repository {
 }
 
 /// Recursively reads the ref files below `dir`, whose ref name is `name`.
-fn collect_refs(dir: &Path, name: &str, out: &mut Vec<(String, ObjectId)>) -> Result<()> {
+fn collect_refs(
+    repo: &Repository,
+    dir: &Path,
+    name: &str,
+    out: &mut std::collections::BTreeMap<String, ObjectId>,
+) -> Result<()> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -411,10 +467,13 @@ fn collect_refs(dir: &Path, name: &str, out: &mut Vec<(String, ObjectId)>) -> Re
         let ref_name = format!("{name}/{file_name}");
         let file_type = entry.file_type().map_err(Error::at(&path))?;
         if file_type.is_dir() {
-            collect_refs(&path, &ref_name, out)?;
+            collect_refs(repo, &path, &ref_name, out)?;
         } else if file_type.is_file() {
-            let text = fs::read_to_string(&path).map_err(Error::at(&path))?;
-            out.push((ref_name, text.trim().parse()?));
+            if let Some(id) = repo.resolve_ref(&ref_name)? {
+                out.insert(ref_name, id);
+            }
+        } else {
+            return Err(Error::InvalidRef(ref_name));
         }
     }
     Ok(())
@@ -424,10 +483,15 @@ fn collect_refs(dir: &Path, name: &str, out: &mut Vec<(String, ObjectId)>) -> Re
 /// crafted `HEAD` can't make us read or write outside `.git`.
 pub(crate) fn validate_ref_name(name: &str) -> Result<()> {
     let valid = name.starts_with("refs/")
-        && !name.contains('\0')
+        && !name.contains("..")
+        && !name.contains("@{")
+        && !name.ends_with('.')
+        && !name
+            .chars()
+            .any(|c| c.is_control() || " ~^:?*[\\".contains(c))
         && name
             .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != "..");
+            .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"));
     if valid {
         Ok(())
     } else {
