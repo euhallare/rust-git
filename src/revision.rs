@@ -168,7 +168,7 @@ pub fn peel_to_commit(repo: &Repository, mut id: ObjectId) -> Result<ObjectId> {
 }
 
 /// The `object <id>` header of an annotated tag.
-fn tag_target(id: ObjectId, content: &[u8]) -> Result<ObjectId> {
+pub(crate) fn tag_target(id: ObjectId, content: &[u8]) -> Result<ObjectId> {
     let corrupt = || Error::CorruptObject {
         id,
         reason: "tag has no object line",
