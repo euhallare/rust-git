@@ -1,8 +1,7 @@
 //! Differential tests for `status` and `.gitignore` handling against real `git`.
 //!
 //! Every scenario builds a repository with mini-git, then compares our
-//! `status` with `git status --porcelain --no-renames` byte for byte. (Rename
-//! detection is not implemented, so git's is switched off.)
+//! `status` with `git status --porcelain --find-renames` byte for byte.
 
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -73,7 +72,7 @@ fn commit_all(root: &Path, message: &str) {
 /// Our status and git's must be identical; returns it for extra assertions.
 fn assert_same_status(root: &Path) -> String {
     let ours = mini_git(&["status"], root);
-    let theirs = git(&["status", "--porcelain", "--no-renames"], root);
+    let theirs = git(&["status", "--porcelain", "--find-renames"], root);
     assert!(ours.status.success(), "{}", stderr(&ours));
     assert!(theirs.status.success(), "{}", stderr(&theirs));
     assert_eq!(
@@ -422,7 +421,7 @@ fn status_works_from_a_subdirectory_and_reports_root_relative_paths() {
     put(root, "top.txt", b"t\n");
 
     let ours = mini_git(&["status"], &root.join("src"));
-    let theirs = git(&["status", "--porcelain", "--no-renames"], root);
+    let theirs = git(&["status", "--porcelain", "--find-renames"], root);
     assert_eq!(stdout(&ours), stdout(&theirs));
 }
 
