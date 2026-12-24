@@ -33,7 +33,16 @@ pub(crate) fn plan(
         .chain(theirs.keys())
         .map(Vec::as_slice)
         .collect();
+    let left = crate::rename::detect(repo, base, ours)?;
+    let right = crate::rename::detect(repo, base, theirs)?;
+    let mut destinations = BTreeMap::new();
+    for (i, moves) in [left, right].into_iter().enumerate() {
+        for (to, movement) in moves {
+            destinations.entry(movement.from).or_insert([None, None])[i] = Some(to);
+        }
+    }
     let mut plan = Plan::default();
+    let mut inputs = BTreeMap::new();
     for &path in &paths {
         for (i, &byte) in path.iter().enumerate() {
             if byte == b'/' && paths.contains(&path[..i]) {
@@ -41,7 +50,70 @@ pub(crate) fn plan(
             }
         }
         let versions = [base, ours, theirs].map(|tree| tree.get(path).copied());
-        let (file, conflict) = decide(repo, versions, labels)?;
+        inputs.insert(path.to_vec(), versions);
+    }
+
+    // Align the ancestor and the opposite side's edits at the new path.
+    // A divergent move keeps three separate unmerged index paths.
+    let mut forced = BTreeSet::new();
+    let mut origins = BTreeMap::new();
+    for (from, [a, b]) in destinations {
+        if let (Some(x), Some(y)) = (&a, &b)
+            && x != y
+        {
+            forced.extend([from, x.clone(), y.clone()]);
+            continue;
+        }
+        let [ancestor, old_left, old_right] = inputs.remove(&from).unwrap();
+        let to = a.as_ref().or(b.as_ref()).unwrap();
+        let target = inputs.get_mut(to).unwrap();
+        if a.is_some() && b.is_some() {
+            target[0] = ancestor;
+            continue;
+        }
+        let (moved, other, edit) = if a.is_some() {
+            (1, 2, old_right)
+        } else {
+            (2, 1, old_left)
+        };
+        if target[other].is_some() {
+            // A competing addition occupies the destination. First carry
+            // edits across the move, then merge the two additions.
+            let mut versions = *target;
+            versions[0] = ancestor;
+            versions[other] = edit;
+            if edit.is_some() {
+                let (merged, conflict) = decide(repo, versions, labels)?;
+                target[moved] = merged;
+                if conflict {
+                    forced.insert(to.clone());
+                }
+            }
+        } else {
+            target[0] = ancestor;
+            target[other] = edit;
+            if edit.is_none() {
+                forced.insert(to.clone());
+            }
+            origins.insert(to.clone(), (other, from));
+        }
+    }
+    for (path, versions) in inputs {
+        let names;
+        let labels = if let (Some((other, from)), Some(labels)) = (origins.get(&path), labels) {
+            names = [0, 1].map(|i| {
+                let name = if i + 1 == *other { from } else { &path };
+                format!("{}:{}", labels[i], String::from_utf8_lossy(name))
+            });
+            Some(names.each_ref().map(String::as_str))
+        } else {
+            labels
+        };
+        let (mut file, mut conflict) = decide(repo, versions, labels)?;
+        if forced.contains(&path) {
+            conflict = true;
+            file = file.or(versions[1]).or(versions[2]);
+        }
         if let Some(file) = file {
             plan.files.insert(path.to_vec(), file);
         }
