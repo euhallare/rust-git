@@ -1,4 +1,6 @@
-//! Filesystem remotes. Only objects and named refs cross the repository boundary.
+//! Local and SSH remotes share checkout, validation and tracking updates.
+mod protocol;
+mod ssh;
 use crate::{
     Error, Result, checkout,
     config::Config,
@@ -6,6 +8,7 @@ use crate::{
     object::ObjectId,
     repo::{Head, LockedWrite, RefUpdate, Repository, validate_ref_name, write_locked},
 };
+use ssh::{Service, Session};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -14,18 +17,34 @@ use std::{
 const HEADS: &str = "refs/heads/";
 const FETCH: &str = "+refs/heads/*:refs/remotes/origin/*";
 
-struct Remote {
+struct Local {
     repo: Repository,
     bare: bool,
+}
+
+enum Transport {
+    Local(Local),
+    Ssh(Box<Session>),
+}
+
+struct Remote {
+    transport: Transport,
     path: PathBuf,
     tracking: String,
 }
 
 impl Remote {
-    fn open(path: &Path, tracking: String) -> Result<Self> {
+    fn open(path: &Path, tracking: String, service: Service) -> Result<Self> {
         let raw = path
             .to_str()
             .ok_or(Error::Remote("expected a UTF-8 local path"))?;
+        if raw.starts_with("ssh://") {
+            return Ok(Self {
+                transport: Transport::Ssh(Box::new(Session::open(raw, service)?)),
+                path: path.to_owned(),
+                tracking,
+            });
+        }
         if raw.is_empty()
             || raw.contains(['\n', '\r'])
             || raw.split('/').next().is_some_and(|s| s.contains(':'))
@@ -39,14 +58,18 @@ impl Remote {
         let (repo, bare) = Repository::open_local(&path)?;
         repo.head()?;
         Ok(Self {
-            repo,
-            bare,
+            transport: Transport::Local(Local { repo, bare }),
             path,
             tracking,
         })
     }
 
-    fn configured(local: &Repository, name: &str, config: &Config) -> Result<Self> {
+    fn configured(
+        local: &Repository,
+        name: &str,
+        config: &Config,
+        service: Service,
+    ) -> Result<Self> {
         if name.contains('/') || name.is_empty() {
             return Err(Error::Remote("invalid remote name"));
         }
@@ -66,19 +89,54 @@ impl Remote {
                 "expected a branch wildcard mapping into this remote's tracking refs",
             ))?;
         validate_ref_name(&format!("{target}x"))?;
+        if url.starts_with("ssh://") {
+            return Self::open(Path::new(url), target.to_owned(), service);
+        }
         if url.is_empty() || url.split('/').next().is_some_and(|s| s.contains(':')) {
             return Err(Error::Remote("expected a local filesystem path"));
         }
-        Self::open(&local.work_tree().join(url), target.to_owned())
+        Self::open(&local.work_tree().join(url), target.to_owned(), service)
     }
 
     fn branches(&self) -> Result<Vec<(String, ObjectId)>> {
-        let branches = crate::branch::list(&self.repo)?;
+        let local = match &self.transport {
+            Transport::Ssh(session) => {
+                return Ok(session
+                    .ad
+                    .refs
+                    .iter()
+                    .filter_map(|(name, id)| Some((name.strip_prefix(HEADS)?.to_owned(), *id)))
+                    .collect());
+            }
+            Transport::Local(local) => local,
+        };
+        let branches = crate::branch::list(&local.repo)?;
         for (name, id) in &branches {
             checkout::branch_ref(name)?;
-            self.repo.read_commit(id)?;
+            local.repo.read_commit(id)?;
         }
         Ok(branches)
+    }
+
+    fn download(
+        &mut self,
+        local: &Repository,
+        branches: &[(String, ObjectId)],
+        extra: impl IntoIterator<Item = ObjectId>,
+    ) -> Result<()> {
+        let roots = branches.iter().map(|(_, id)| *id).chain(extra);
+        match &mut self.transport {
+            Transport::Local(source) => transfer(&source.repo, local, roots),
+            Transport::Ssh(session) => {
+                let roots: Vec<_> = roots.collect();
+                session.download(local, &roots)?;
+                graph::reachable(local, roots)?;
+                for (_, id) in branches {
+                    local.read_commit(id)?;
+                }
+                Ok(())
+            }
+        }
     }
 }
 
@@ -126,7 +184,7 @@ fn reserve(
 
 pub(crate) fn fetch(local: &Repository, name: &str) -> Result<()> {
     let config = Config::local(local.git_dir())?;
-    let remote = Remote::configured(local, name, &config)?;
+    let mut remote = Remote::configured(local, name, &config, Service::Upload)?;
     let upstream = crate::branch::current(local)?.and_then(|branch| {
         let key = format!("branch.{branch}");
         if config.get(&format!("{key}.remote")) == Some(name) {
@@ -156,7 +214,7 @@ pub(crate) fn fetch(local: &Repository, name: &str) -> Result<()> {
         records.push_str(&format!("{id}\t{flag}\tbranch '{branch}' of {display}\n"));
     }
     let fetch_head = LockedWrite::prepare(&local.git_dir().join("FETCH_HEAD"), records.as_bytes())?;
-    transfer(&remote.repo, local, branches.iter().map(|(_, id)| *id))?;
+    remote.download(local, &branches, [])?;
     let mut writes = Vec::new();
     for (tracking, old, id) in updates {
         writes.push(reserve(local, &tracking, old, id)?);
@@ -165,7 +223,7 @@ pub(crate) fn fetch(local: &Repository, name: &str) -> Result<()> {
     RefUpdate(writes).commit()
 }
 
-fn ensure_pushable(remote: &Remote, branch: &str, full: &str) -> Result<()> {
+fn ensure_pushable(remote: &Local, branch: &str, full: &str) -> Result<()> {
     if !remote.bare && remote.repo.head()? == Head::Branch(full.to_owned()) {
         return Err(Error::BranchCheckedOut(branch.to_owned()));
     }
@@ -187,30 +245,46 @@ pub(crate) fn push(local: &Repository, name: &str, branch: &str) -> Result<()> {
     if config.get(&format!("remote.{name}.pushurl")).is_some() {
         return Err(Error::Unsupported("separate push URLs"));
     }
-    let remote = Remote::configured(local, name, &config)?;
-    ensure_pushable(&remote, branch, &full)?;
-    let old = remote.repo.resolve_ref(&full)?;
-    if let Some(id) = old
-        && !history::is_ancestor(local, &id, &tip)?
-    {
-        return Err(Error::Remote("non-fast-forward push rejected"));
+    let mut remote = Remote::configured(local, name, &config, Service::Receive)?;
+    let old = match &remote.transport {
+        Transport::Local(dest) => {
+            ensure_pushable(dest, branch, &full)?;
+            dest.repo.resolve_ref(&full)?
+        }
+        Transport::Ssh(session) => session.ad.refs.get(&full).copied(),
+    };
+    if let Some(id) = old {
+        local.read_commit(&id).map_err(|e| match e {
+            Error::ObjectNotFound(_) => {
+                Error::Remote("non-fast-forward push rejected; fetch first")
+            }
+            other => other,
+        })?;
+        if !history::is_ancestor(local, &id, &tip)? {
+            return Err(Error::Remote("non-fast-forward push rejected"));
+        }
     }
     let tracking = format!("{}{branch}", remote.tracking);
     let previous = local.resolve_ref(&tracking)?;
-    transfer(local, &remote.repo, [tip])?;
-    let lock = reserve(&remote.repo, &full, old, tip)?;
-    // Hold HEAD stable while checking the worktree and publishing the tip.
-    let _head = if remote.bare {
-        None
-    } else {
-        Some(LockedWrite::prepare(
-            &remote.repo.git_dir().join("HEAD"),
-            &[],
-        )?)
-    };
-    ensure_pushable(&remote, branch, &full)?;
-    if old != Some(tip) {
-        lock.commit()?;
+    match &mut remote.transport {
+        Transport::Ssh(session) => session.push(local, &full, old, tip)?,
+        Transport::Local(remote) => {
+            transfer(local, &remote.repo, [tip])?;
+            let lock = reserve(&remote.repo, &full, old, tip)?;
+            // Hold HEAD stable while checking the worktree and publishing the tip.
+            let _head = if remote.bare {
+                None
+            } else {
+                Some(LockedWrite::prepare(
+                    &remote.repo.git_dir().join("HEAD"),
+                    &[],
+                )?)
+            };
+            ensure_pushable(remote, branch, &full)?;
+            if old != Some(tip) {
+                lock.commit()?;
+            }
+        }
     }
     if previous != Some(tip) {
         reserve(local, &tracking, previous, tip)
@@ -220,11 +294,22 @@ pub(crate) fn push(local: &Repository, name: &str, branch: &str) -> Result<()> {
     Ok(())
 }
 
-fn populate(remote: &Remote, root: &Path) -> Result<()> {
+fn populate(remote: &mut Remote, root: &Path) -> Result<()> {
     let (local, _) = Repository::init(root)?;
     let branches = remote.branches()?;
-    let tags = remote.repo.list_refs("refs/tags")?;
-    let head = remote.repo.head()?;
+    let (tags, head) = match &remote.transport {
+        Transport::Local(source) => (source.repo.list_refs("refs/tags")?, source.repo.head()?),
+        Transport::Ssh(session) => (
+            session
+                .ad
+                .refs
+                .iter()
+                .filter(|(name, _)| name.starts_with("refs/tags/"))
+                .map(|(name, id)| (name.clone(), *id))
+                .collect(),
+            session.ad.head(),
+        ),
+    };
     let mut config = fs::read_to_string(local.git_dir().join("config")).map_err(Error::at(root))?;
     let url = remote
         .path
@@ -252,12 +337,11 @@ fn populate(remote: &Remote, root: &Path) -> Result<()> {
             branches.iter().find(|(b, _)| b == name).map(|(_, id)| *id)
         }
     };
-    let roots = branches
-        .iter()
-        .chain(&tags)
-        .map(|(_, id)| *id)
-        .chain(target);
-    transfer(&remote.repo, &local, roots)?;
+    remote.download(
+        &local,
+        &branches,
+        tags.iter().map(|(_, id)| *id).chain(target),
+    )?;
     for (name, id) in branches {
         local.update_ref(&format!("{}{name}", remote.tracking), &id)?;
     }
@@ -281,7 +365,7 @@ fn populate(remote: &Remote, root: &Path) -> Result<()> {
 }
 
 pub(crate) fn clone(source: &Path, directory: &Path) -> Result<()> {
-    let remote = Remote::open(source, "refs/remotes/origin/".into())?;
+    let mut remote = Remote::open(source, "refs/remotes/origin/".into(), Service::Upload)?;
     let created = match fs::symlink_metadata(directory) {
         Ok(meta) => {
             if !meta.is_dir()
@@ -302,7 +386,7 @@ pub(crate) fn clone(source: &Path, directory: &Path) -> Result<()> {
         }
         Err(e) => return Err(Error::at(directory)(e)),
     };
-    let result = stage_clone(&remote, directory);
+    let result = stage_clone(&mut remote, directory);
     if created && result.is_err() {
         let _ = fs::remove_dir(directory);
     }
@@ -311,7 +395,7 @@ pub(crate) fn clone(source: &Path, directory: &Path) -> Result<()> {
 
 // Keep the checkout private until it is complete. Preserve an existing
 // empty directory (including its permissions and any open handles).
-fn stage_clone(remote: &Remote, directory: &Path) -> Result<()> {
+fn stage_clone(remote: &mut Remote, directory: &Path) -> Result<()> {
     let stage = tempfile::Builder::new()
         .prefix(".mini-clone-")
         .tempdir_in(directory)
